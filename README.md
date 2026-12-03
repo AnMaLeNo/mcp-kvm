@@ -102,7 +102,7 @@ Réglages, par variables d'environnement :
 | `KVM_CAPTURE_BACKEND` | `native`, `ffmpeg` ou `auto` | `auto` |
 | `KVM_SCREENSHOT_WIDTH` | largeur des captures renvoyées à l'agent | `1280` |
 | `KVM_LAYOUT` | disposition clavier réglée sur la cible : `us` (QWERTY) ou `fr` (AZERTY d'un PC) | `us` |
-| `KVM_TARGET_OS` | système de la cible (`windows` active les codes Alt pour les accents) | `windows` |
+| `KVM_TARGET_OS` | système de la cible : `windows` (codes Alt pour les caractères absents de la disposition, touches mortes du français), `linux` ou `other` (BIOS, installateur, autre système) | `windows` |
 | `KVM_POINTER` | souris utilisée : `auto`, `absolute` ou `relative` | `auto` |
 | `KVM_LISTEN` | `hôte:port` où le serveur écoute en HTTP, pour plusieurs clients (voir « En service sur une machine Linux ») | vide : un seul client, par l'entrée et la sortie standard |
 
@@ -112,7 +112,7 @@ Dans Claude Code :
 claude mcp add kvm -- /chemin/vers/mcp-kvm/.venv/bin/mcp-kvm
 ```
 
-Outils exposés : `screenshot`, `zoom`, `click`, `move`, `drag`, `scroll`, `type_text`, `key`, `status`, `recalibrate_pointer`. Les coordonnées sont celles de la capture renvoyée (origine en haut à gauche). Chaque action renvoie une nouvelle capture, prise une fois l'écran stabilisé.
+Outils exposés : `screenshot`, `zoom`, `click`, `move`, `drag`, `scroll`, `type_text`, `key`, `status`, `set_keyboard_layout`, `recalibrate_pointer`. `status` dit aussi la disposition clavier et le système visé en cours, et ceux qu'on peut choisir ; `set_keyboard_layout` les change sans redémarrer le serveur, pour tous les agents qui s'en servent (`KVM_LAYOUT` et `KVM_TARGET_OS` ne donnent que les valeurs de départ). Les coordonnées sont celles de la capture renvoyée (origine en haut à gauche). Chaque action renvoie une nouvelle capture, prise une fois l'écran stabilisé.
 
 Si `screenshot` trouve un écran entièrement noir, le serveur suppose que l'affichage de la cible s'est mis en veille : il appuie sur Maj, puis regarde l'écran une fois par seconde, quatre fois au plus. Dès qu'une image revient, il la renvoie en signalant qu'il a réveillé l'écran. Si l'écran est toujours noir à la cinquième capture, il répond qu'il n'y a pas d'image, sans en joindre.
 
@@ -170,6 +170,6 @@ Le dossier [boot-selector/](boot-selector/) contient un mini-système qui démar
 - Dans le BIOS essayé, un déplacement de souris envoyé juste derrière le retour au coin est perdu ; le serveur attend 150 ms (perte constatée sans pause, plus aucune à partir de 50 ms). Un autre BIOS peut demander une autre valeur (`HOME_PAUSE_S` dans [src/mcp_kvm/pointer.py](src/mcp_kvm/pointer.py)).
 - La molette n'existe pas en mode souris relative : utiliser les flèches et Page précédente/suivante.
 
-- Le clavier envoie des positions de touches : `KVM_LAYOUT` doit correspondre à la disposition réglée sur la cible, sinon le texte arrive faux (« notepad » tapé en `us` sur une cible française donne « notepqd »). Deux dispositions sont fournies : `us` et `fr`. Une cible garde la sienne tant qu'un système tourne ; un BIOS et GRUB lisent en général les touches en `us`.
+- Le clavier envoie des positions de touches : `KVM_LAYOUT` doit correspondre à la disposition réglée sur la cible, sinon le texte arrive faux (« notepad » tapé en `us` sur une cible française donne « notepqd »). Deux dispositions sont fournies : `us` et `fr`. Une cible garde la sienne tant qu'un système tourne ; un BIOS et GRUB lisent en général les touches en `us` : l'agent passe alors en `us` avec `set_keyboard_layout`.
 - Dans un raccourci avec Ctrl, Alt ou Win, un chiffre désigne sa touche : en `fr`, `ctrl+1` envoie Ctrl et la touche du 1, sans Maj.
 - Identifiants USB de test (`1209:0001` à `1209:0003`) : à remplacer avant toute diffusion.
