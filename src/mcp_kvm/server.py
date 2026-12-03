@@ -9,7 +9,8 @@ import os
 from mcp.server.mcpserver import Image, MCPServer
 
 from .config import build_kvm
-from .kvm import WAKE_CHECKS, Kvm
+from .keymap import LAYOUTS
+from .kvm import TARGET_OSES, WAKE_CHECKS, Kvm
 from .link import LinkError
 
 mcp = MCPServer(
@@ -25,7 +26,8 @@ mcp = MCPServer(
         "and has no wheel). If the cursor does not land on the point, call `recalibrate_pointer`. "
         "A boot loader such as GRUB may draw the result of a key several seconds late: take "
         "another screenshot before acting on what the screen shows, and press a key early to "
-        "stop its countdown."
+        "stop its countdown. Keys are sent for the keyboard layout set on the target: "
+        "`status` shows it, `set_keyboard_layout` changes it."
     ),
 )
 
@@ -124,7 +126,10 @@ async def scroll(x: int, y: int, direction: str, amount: int = 3, screenshot: bo
 
 @mcp.tool(structured_output=False)
 async def type_text(text: str, screenshot: bool = True) -> list:
-    """Type text at the keyboard focus. A newline presses Enter, a tab presses Tab."""
+    """Type text at the keyboard focus. A newline presses Enter, a tab presses Tab.
+    Keys are sent for the keyboard layout shown by `status`; if the text on screen differs
+    from what was typed (letters swapped, wrong symbols), the target reads another layout,
+    as a firmware setup or an installer often does with "us": change it with `set_keyboard_layout`."""
     return await _act(f"Typed {len(text)} characters.", lambda k: k.type_text(text), screenshot)
 
 
@@ -137,10 +142,20 @@ async def key(keys: str, repeat: int = 1, hold_seconds: float = 0.0, screenshot:
                       lambda k: k.key(keys, repeat, hold_seconds), screenshot)
 
 
+def _keyboard(kvm: Kvm) -> dict:
+    return {
+        "layout": kvm.layout_name,
+        "target_os": kvm.target_os,
+        "layouts_available": list(LAYOUTS),
+        "target_os_available": list(TARGET_OSES),
+    }
+
+
 @mcp.tool()
 async def status() -> dict:
     """State of the link to the target: firmware version, USB state, keyboard LEDs, screen size,
-    and which mouse the target accepts (found automatically on the first pointer action)."""
+    which mouse the target accepts (found automatically on the first pointer action), and the
+    keyboard layout and target system that `type_text` and `key` type for."""
     async with _lock:
         kvm = _get()
         info = await asyncio.to_thread(kvm.status)
@@ -153,7 +168,22 @@ async def status() -> dict:
         "caps_lock": bool(leds & 2),
         "screen": {"width": kvm.screen[0], "height": kvm.screen[1]},
         "pointer": kvm.pointer.describe(after_action=False),
+        "keyboard": _keyboard(kvm),
     }
+
+
+@mcp.tool()
+async def set_keyboard_layout(layout: str, target_os: str = "") -> dict:
+    """Set the keyboard layout the target reads keys with ("us", "fr"…, listed by `status`),
+    and optionally the system it runs: "windows" types characters missing from the layout
+    as Alt codes and handles the dead keys of its French layout; "linux" and "other"
+    (firmware setup, installer, any other system) type only the layout's characters.
+    Use it when typed text comes out wrong. It applies to `type_text` and `key`, and to every
+    agent using this server: there is one target. Returns the new keyboard settings."""
+    async with _lock:
+        kvm = _get()
+        kvm.set_layout(layout.strip(), target_os.strip() or None)
+        return _keyboard(kvm)
 
 
 @mcp.tool(structured_output=False)

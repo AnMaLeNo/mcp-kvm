@@ -14,18 +14,19 @@ BUTTONS = {"left": 0x01, "right": 0x02, "middle": 0x04}
 STROKES_PER_LINE = 60
 WAKE_KEY = "shift"  # wakes a sleeping display and types nothing
 WAKE_CHECKS = 4     # looks at the screen after the wake key, one second apart
+# Systems the target may run. Only Windows changes how text is typed: it reads
+# characters outside the layout as Alt codes, and its French layout has dead keys.
+# "other" is any system or screen that does neither (firmware setup, installer).
+TARGET_OSES = ("windows", "linux", "other")
 
 
 class Kvm:
     def __init__(self, link: Link, capture: Capture, layout: str = "us",
                  screenshot_width: int = 1280, target_os: str = "windows", pointer: str = "auto"):
-        if layout not in LAYOUTS:
-            raise ValueError(f"unknown keyboard layout {layout!r}; available: {', '.join(LAYOUTS)}")
+        self.target_os = target_os
+        self.set_layout(layout, target_os)
         self.link = link
         self.capture = capture
-        self.layout = LAYOUTS[layout]
-        self.target_os = target_os
-        self._dead_keys = DEAD_KEYS.get(layout, {}).get(target_os, "")
         # Every coordinate the tools take or show is in this space: the
         # captured frame scaled down to the screenshot width.
         cw, ch = capture.size
@@ -33,6 +34,18 @@ class Kvm:
         self.screen = (width, round(ch * width / cw))
         self._last_input = 0.0  # time.monotonic() when the last action finished
         self.pointer = Pointer(self, pointer)
+
+    def set_layout(self, layout: str, target_os: str | None = None) -> None:
+        """Keyboard layout the target reads keys with and, if given, the system it runs."""
+        target_os = self.target_os if target_os is None else target_os
+        if layout not in LAYOUTS:
+            raise ValueError(f"unknown keyboard layout {layout!r}; available: {', '.join(LAYOUTS)}")
+        if target_os not in TARGET_OSES:
+            raise ValueError(f"unknown target system {target_os!r}; available: {', '.join(TARGET_OSES)}")
+        self.layout_name = layout
+        self.layout = LAYOUTS[layout]
+        self.target_os = target_os
+        self._dead_keys = DEAD_KEYS.get(layout, {}).get(target_os, "")
 
     # -- screen -------------------------------------------------------------
 
