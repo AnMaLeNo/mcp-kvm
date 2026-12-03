@@ -21,6 +21,8 @@ def build_kvm() -> Kvm:
     KVM_TARGET_OS        target system, enables Alt codes    (default windows)
     KVM_SCREENSHOT_WIDTH width of screenshots, in pixels     (default 1280)
     KVM_POINTER          "auto", "absolute" or "relative"    (default auto)
+
+    KVM_LISTEN is read by the server itself: see server.main().
     """
     width, height = os.environ.get("KVM_CAPTURE_SIZE", "1920x1080").lower().split("x")
     capture = open_capture(os.environ.get("KVM_CAPTURE_DEVICE", "USB3. 0 capture"), (int(width), int(height)),

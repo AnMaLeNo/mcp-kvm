@@ -1,0 +1,16 @@
+# Unité systemd utilisateur du serveur mcp-kvm en service sur une machine de contrôle Linux.
+# Installation : voir « En service sur une machine Linux » dans le README.
+#   cp deploy/mcp-kvm.service ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now mcp-kvm
+# Attend le dépôt dans ~/prod/mcp-kvm/repo (avec son .venv) et les réglages dans ~/prod/mcp-kvm/data/env.
+[Unit]
+Description=mcp-kvm : piloter un ordinateur par sa sortie HDMI et un clavier-souris USB
+
+[Service]
+WorkingDirectory=%h/prod/mcp-kvm/repo
+EnvironmentFile=%h/prod/mcp-kvm/data/env
+ExecStart=%h/prod/mcp-kvm/repo/.venv/bin/mcp-kvm
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
