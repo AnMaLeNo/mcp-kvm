@@ -6,7 +6,7 @@ import time
 from PIL import Image
 
 from .capture import Capture, is_black
-from .keymap import KEY_NUMLOCK, KEYPAD_DIGITS, LAYOUTS, MOD_LALT, MODIFIERS, parse_combo
+from .keymap import DEAD_KEYS, KEY_NUMLOCK, KEYPAD_DIGITS, LAYOUTS, MOD_LALT, MODIFIERS, parse_combo
 from .link import Link
 from .pointer import Pointer
 
@@ -25,6 +25,7 @@ class Kvm:
         self.capture = capture
         self.layout = LAYOUTS[layout]
         self.target_os = target_os
+        self._dead_keys = DEAD_KEYS.get(layout, {}).get(target_os, "")
         # Every coordinate the tools take or show is in this space: the
         # captured frame scaled down to the screenshot width.
         cw, ch = capture.size
@@ -204,6 +205,8 @@ class Kvm:
         for c in text:
             if c in self.layout:
                 strokes.append(self.layout[c])
+                if c in self._dead_keys:
+                    strokes.append(self.layout[" "])
             else:
                 self._send_strokes(strokes)
                 strokes = []

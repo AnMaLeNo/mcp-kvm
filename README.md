@@ -32,7 +32,9 @@ Vérifié sur un PC (carte mère MSI B550, Windows 11 et Ubuntu en double amorç
 | Durée d'une action avec sa capture | environ 0,5 s sous Windows, 1,7 s pour un clic dans le BIOS |
 | Flash des deux cartes sans y toucher | fonctionne (5 s pour la carte cible) |
 
-Pas encore essayé : macOS comme cible, d'autres BIOS, d'autres adaptateurs de capture.
+Vérifié aussi sur un portable Unowhy Y13 de 2020 sous Windows 10 en français, piloté depuis une machine de contrôle sous Ubuntu : capture par ffmpeg, pointeur absolu (clic, double-clic, clic droit, glisser, molette) et frappe en disposition `fr`, exacte sur 151 caractères (les 95 caractères ASCII, les accents, `~` et `` ` `` qui sont des touches mortes sous Windows, des majuscules accentuées par codes Alt), à 55 caractères/s.
+
+Pas encore essayé : macOS comme cible, d'autres BIOS, d'autres adaptateurs de capture, la disposition `fr` sur une cible Linux.
 
 ## Câblage
 
@@ -99,7 +101,7 @@ Réglages, par variables d'environnement :
 | `KVM_CAPTURE_SIZE` | taille d'image demandée à l'adaptateur | `1920x1080` |
 | `KVM_CAPTURE_BACKEND` | `native`, `ffmpeg` ou `auto` | `auto` |
 | `KVM_SCREENSHOT_WIDTH` | largeur des captures renvoyées à l'agent | `1280` |
-| `KVM_LAYOUT` | disposition clavier réglée sur la cible | `us` |
+| `KVM_LAYOUT` | disposition clavier réglée sur la cible : `us` (QWERTY) ou `fr` (AZERTY d'un PC) | `us` |
 | `KVM_TARGET_OS` | système de la cible (`windows` active les codes Alt pour les accents) | `windows` |
 | `KVM_POINTER` | souris utilisée : `auto`, `absolute` ou `relative` | `auto` |
 
@@ -144,5 +146,6 @@ Le dossier [boot-selector/](boot-selector/) contient un mini-système qui démar
 - Dans le BIOS essayé, un déplacement de souris envoyé juste derrière le retour au coin est perdu ; le serveur attend 150 ms (perte constatée sans pause, plus aucune à partir de 50 ms). Un autre BIOS peut demander une autre valeur (`HOME_PAUSE_S` dans [src/mcp_kvm/pointer.py](src/mcp_kvm/pointer.py)).
 - La molette n'existe pas en mode souris relative : utiliser les flèches et Page précédente/suivante.
 
-- Le clavier envoie des positions de touches : `KVM_LAYOUT` doit correspondre à la disposition réglée sur la cible. Seule `us` est fournie.
+- Le clavier envoie des positions de touches : `KVM_LAYOUT` doit correspondre à la disposition réglée sur la cible, sinon le texte arrive faux (« notepad » tapé en `us` sur une cible française donne « notepqd »). Deux dispositions sont fournies : `us` et `fr`. Une cible garde la sienne tant qu'un système tourne ; un BIOS et GRUB lisent en général les touches en `us`.
+- Dans un raccourci avec Ctrl, Alt ou Win, un chiffre désigne sa touche : en `fr`, `ctrl+1` envoie Ctrl et la touche du 1, sans Maj.
 - Identifiants USB de test (`1209:0001` à `1209:0003`) : à remplacer avant toute diffusion.
