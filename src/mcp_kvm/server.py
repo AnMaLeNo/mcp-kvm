@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 
 from mcp.server.mcpserver import Image, MCPServer
 
 from .config import build_kvm
 from .kvm import WAKE_CHECKS, Kvm
+from .link import LinkError
 
 mcp = MCPServer(
     "kvm",
@@ -166,7 +168,26 @@ async def recalibrate_pointer(screenshot: bool = True) -> list:
 
 
 def main() -> None:
-    mcp.run()
+    """Serves one client on stdio, or, with KVM_LISTEN=host:port, every client
+    that connects to http://host:port/mcp.
+
+    The capture dongle gives its picture to one process at a time, and two
+    processes writing to the board would mix their replies: where several
+    agents share the target, one server must hold both and the agents connect
+    to it. Requests carry no session, so a restart of the server does not
+    break the clients."""
+    listen = os.environ.get("KVM_LISTEN", "").strip()
+    if not listen:
+        mcp.run()
+        return
+    host, _, port = listen.rpartition(":")
+    # A server stopped in the middle of an action leaves its keys and buttons
+    # held on the target, and nothing else would release them.
+    try:
+        _get().release_all()
+    except LinkError:
+        pass  # no board for now: the first action will say so
+    mcp.run("streamable-http", host=host or "127.0.0.1", port=int(port), stateless_http=True)
 
 
 if __name__ == "__main__":

@@ -104,6 +104,7 @@ Réglages, par variables d'environnement :
 | `KVM_LAYOUT` | disposition clavier réglée sur la cible : `us` (QWERTY) ou `fr` (AZERTY d'un PC) | `us` |
 | `KVM_TARGET_OS` | système de la cible (`windows` active les codes Alt pour les accents) | `windows` |
 | `KVM_POINTER` | souris utilisée : `auto`, `absolute` ou `relative` | `auto` |
+| `KVM_LISTEN` | `hôte:port` où le serveur écoute en HTTP, pour plusieurs clients (voir « En service sur une machine Linux ») | vide : un seul client, par l'entrée et la sortie standard |
 
 Dans Claude Code :
 
@@ -132,6 +133,29 @@ Le choix est refait de lui-même quand la cible redémarre ou passe du BIOS à u
 `KVM_SCREENSHOT_WIDTH` règle le nombre de pixels envoyés à l'agent, pas la taille du texte : une capture plus petite contient le même écran, en moins net. L'outil `zoom` renvoie une région à la résolution complète de la capture.
 
 Pour que tout soit écrit plus gros, c'est la résolution de sortie de la cible qu'il faut baisser (ou sa mise à l'échelle qu'il faut augmenter), dans ses réglages d'affichage. L'adaptateur de capture ne peut pas l'imposer : c'est la cible qui choisit parmi les modes qu'il annonce.
+
+## En service sur une machine Linux
+
+Lancé par `claude mcp add kvm -- …/mcp-kvm`, le serveur vit avec la session qui l'a lancé. Deux sessions ne peuvent pas s'en servir ainsi sur la même machine de contrôle : l'adaptateur ne donne son image qu'à un processus à la fois, et deux processus qui écrivent à la carte pont mélangent leurs réponses. Quand plusieurs sessions partagent la cible, un seul serveur tient l'adaptateur et la carte, en service permanent, et les sessions s'y connectent en HTTP. Il ne fait qu'une action à la fois, et garde le choix de la souris d'une session à l'autre.
+
+Installation, après les règles udev de « Sur Linux » :
+
+```sh
+mkdir -p ~/prod/mcp-kvm/data
+git clone https://github.com/AnMaLeNo/mcp-kvm.git ~/prod/mcp-kvm/repo
+cd ~/prod/mcp-kvm/repo
+python3 -m venv .venv && .venv/bin/pip install -e .
+cp deploy/env.exemple ~/prod/mcp-kvm/data/env      # puis régler KVM_LAYOUT, KVM_TARGET_OS…
+cp deploy/mcp-kvm.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+systemctl --user enable --now mcp-kvm
+claude mcp add --scope user --transport http kvm http://127.0.0.1:8930/mcp
+```
+
+- Le service tourne sous le compte de l'utilisateur : c'est ce compte qui doit pouvoir lire l'adaptateur (groupe `video`) et le port série de la carte pont (groupe `dialout`, pris en compte à la prochaine ouverture de session seulement).
+- Le serveur ne demande aucune identification : `KVM_LISTEN` doit rester sur `127.0.0.1`. Il refuse les requêtes venues d'une page web (en-têtes `Origin` et `Host` étrangers).
+- État et journal : `systemctl --user status mcp-kvm`, `journalctl --user -u mcp-kvm`.
+- Mise à jour : `deploy/update.sh` (récupère, réinstalle, relance). En démarrant, le service relâche les touches et les boutons qu'un arrêt en pleine action aurait laissés enfoncés.
+- Un changement de `data/env` demande `systemctl --user restart mcp-kvm`.
 
 ## Choisir le système de démarrage à distance
 
