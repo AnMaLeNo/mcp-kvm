@@ -33,6 +33,13 @@ impl Stop {
     }
 }
 
+/// What may be held on the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Held {
+    keys: bool,
+    buttons: bool,
+}
+
 pub struct Hands {
     pub board: Board,
     pub camera: Camera,
@@ -41,13 +48,12 @@ pub struct Hands {
     pub stop: Stop,
     /// When the target took the last input.
     last_input: Instant,
-    /// Something may be held on the target.
-    touched: bool,
+    held: Held,
 }
 
 impl Hands {
     pub fn new(board: Board, camera: Camera, screen: (i32, i32), stop: Stop) -> Self {
-        Self { board, camera, screen, stop, last_input: Instant::now(), touched: false }
+        Self { board, camera, screen, stop, last_input: Instant::now(), held: Held::default() }
     }
 
     pub fn last_input(&self) -> Instant {
@@ -58,9 +64,19 @@ impl Hands {
         if self.stop.is_asked() {
             return Err(Error::Stopping);
         }
-        // Even if it fails: it may have been carried out, and its answer lost.
-        self.touched = true;
-        self.board.command(&command).map(|_| ())
+        let held = match &command {
+            Command::Keys(report) => Held { keys: *report != KeyboardReport::default(), ..self.held },
+            Command::Type(_) => Held { keys: false, ..self.held },
+            Command::Pointer { buttons, .. } | Command::Mouse { buttons, .. } => {
+                Held { buttons: *buttons != 0, ..self.held }
+            }
+            _ => self.held,
+        };
+        // Until it is answered: it may have been carried out, and its answer lost.
+        self.held = Held { keys: true, buttons: true };
+        self.board.command(&command)?;
+        self.held = held;
+        Ok(())
     }
 
     pub fn keys(&mut self, report: KeyboardReport) -> Result<()> {
@@ -75,14 +91,20 @@ impl Hands {
     pub fn sync(&mut self) -> Result<()> {
         let result = self.board.sync();
         self.last_input = Instant::now();
+        if result == Err(Error::NotTaken) {
+            // The board has let go of everything.
+            self.held = Held::default();
+        }
         result
     }
 
-    /// Lets go of everything, whatever happened before. Does nothing on a target that was not touched since: boards
-    /// of before version 1 move its cursor when told to let go.
+    /// Lets go of what may be held. Does nothing when nothing is: it would wake up a target that sleeps, and move the
+    /// cursor with a board of before version 1.
     pub fn release(&mut self) {
-        if self.touched {
-            self.touched = self.board.command(&Command::Release).is_err();
+        if self.held != Held::default() {
+            if self.board.command(&Command::Release).is_ok() {
+                self.held = Held::default();
+            }
             self.last_input = Instant::now();
         }
     }

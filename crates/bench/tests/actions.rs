@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use kvm_bench::board::{Boards, Plugged};
 use kvm_bench::desktop::{Computing, Desktop, HEIGHT, Mouse, TITLE, WIDTH};
+use kvm_protocol::command::Command;
 use kvm_protocol::hid::{leds, mods};
 use mcp_kvm::actions::*;
 use mcp_kvm::capture::Camera;
-use mcp_kvm::hands::Stop;
+use mcp_kvm::hands::{Hands, Stop};
 use mcp_kvm::keyboard::{Keyboard, LayoutName, TargetOs, Typing};
 use mcp_kvm::kvm::Kvm;
 use mcp_kvm::link::{Board, LinkSpec};
@@ -510,6 +511,41 @@ fn a_key_tapped_does_not_stay_down_when_the_link_fails() {
     let outcome = kvm.perform(Action::Key(tap), &|| false).unwrap();
     assert!(outcome.text.contains("did not take 1 of them"), "{}", outcome.text);
     assert_eq!(said.lock().unwrap().last().map(String::as_str), Some("r"), "{:?}", said.lock().unwrap());
+}
+
+#[test]
+fn a_server_that_stops_lets_go_only_of_what_is_held() {
+    let (mut kvm, said) = Failing::plug(false);
+    kvm.perform(Action::Key(key("ctrl+a")), &|| false).unwrap();
+    kvm.perform(Action::TypeText(TypeText { text: "Abc".into(), screenshot: false }), &|| false).unwrap();
+    said.lock().unwrap().clear();
+    kvm.leave();
+    assert!(said.lock().unwrap().is_empty(), "{:?}: this would wake up the target", said.lock().unwrap());
+
+    let said = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+    let board = Board::new(Box::new(Failing { said: said.clone(), failed: false, suspended: false }));
+    let camera = Camera::new(Box::new(Desktop::new(Computing::default())));
+    let mut hands = Hands::new(board, camera, (1280, 720), Stop::default());
+    for (lines, held) in [
+        ("k 01 04", true),
+        ("k 01 04, k", false),
+        ("k 01 04, t 0004", false),
+        ("k 01, m 0 5 5", true),
+        ("m 1 0 0", true),
+        ("m 1 0 0, m 0 0 0", false),
+        ("p 1 10 10, w 1", true),
+        ("p 1 10 10, p 0 10 10", false),
+        ("p 1 10 10, k", true),
+        ("w 1", false),
+    ] {
+        for line in lines.split(", ") {
+            hands.send(Command::parse(line).unwrap()).unwrap();
+        }
+        said.lock().unwrap().clear();
+        hands.release();
+        let let_go = said.lock().unwrap().iter().any(|line| line == "r");
+        assert_eq!(let_go, held, "after {lines}");
+    }
 }
 
 #[test]
