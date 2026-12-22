@@ -74,6 +74,8 @@ pub enum Command<'a> {
     },
     /// The image is complete: checks it, and restarts on it.
     UpdateEnd,
+    /// The firmware on trial stays: said by the server once it has heard it answer.
+    UpdateKeep,
     Reboot,
     /// Restarts in the chip's own USB loader (the RPI-RP2 drive).
     Bootsel,
@@ -155,7 +157,8 @@ impl<'a> Command<'a> {
                     Self::UpdateData { offset, data }
                 }
                 Some("end") => Self::UpdateEnd,
-                _ => return Err("usage: fw begin|data|end"),
+                Some("keep") => Self::UpdateKeep,
+                _ => return Err("usage: fw begin|data|end|keep"),
             },
             "reboot" => Self::Reboot,
             "bootsel" => Self::Bootsel,
@@ -178,7 +181,7 @@ impl<'a> Command<'a> {
             Self::Release => "r",
             Self::Sync => "sync",
             Self::SelfTest => "selftest",
-            Self::UpdateBegin { .. } | Self::UpdateData { .. } | Self::UpdateEnd => "fw",
+            Self::UpdateBegin { .. } | Self::UpdateData { .. } | Self::UpdateEnd | Self::UpdateKeep => "fw",
             Self::Reboot => "reboot",
             Self::Bootsel => "bootsel",
         }
@@ -220,6 +223,7 @@ impl Display for Command<'_> {
                 data.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
             }
             Self::UpdateEnd => f.write_str(" end"),
+            Self::UpdateKeep => f.write_str(" keep"),
             _ => Ok(()),
         }
     }
@@ -228,12 +232,12 @@ impl Display for Command<'_> {
 /// How far the firmware running now is trusted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Trust {
-    /// It has answered a command since it was installed, or came with the board.
+    /// The server has kept it, or it came with the board.
     #[default]
     Confirmed,
-    /// Just installed: without a command within a minute, the board goes back to the previous one.
+    /// Just installed: unless the server keeps it within a minute, the board goes back to the previous one.
     Trial,
-    /// The previous firmware, back because the last update never answered.
+    /// The previous firmware, back because the last one installed was not kept.
     Reverted,
 }
 
@@ -358,6 +362,7 @@ mod tests {
             Command::UpdateBegin { size: 70000, crc: 0xdead_beef },
             Command::UpdateData { offset: 0x1100, data: Vec::from_slice(&[0, 0xff, 0x5a]).unwrap() },
             Command::UpdateEnd,
+            Command::UpdateKeep,
             Command::Reboot,
             Command::Bootsel,
         ] {
@@ -371,7 +376,7 @@ mod tests {
         let data = Vec::from_slice(&[0xff; CHUNK]).unwrap();
         for command in [
             Command::UpdateData { offset: 0xffff_ffff, data },
-            Command::Type((0..120).map(|_| Stroke::new(0xff, 0xff)).collect()),
+            Command::Type((0..STROKES_MAX).map(|_| Stroke::new(0xff, 0xff)).collect()),
         ] {
             assert!(crate::frame::frame(0xffff, command).to_string().len() <= crate::LINE_MAX);
         }

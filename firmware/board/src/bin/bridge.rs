@@ -28,7 +28,7 @@ async fn main(spawner: Spawner) {
     let identity = usb_identity(PID_BRIDGE, "mcp-kvm bridge", &mut flash);
     let mut life = Life::new(flash, p.WATCHDOG);
     let mut wire = Wire::new(p.PIO0, p.PIN_13);
-    let mut bridge = Bridge::new(VERSION, life.trust());
+    let mut bridge = Bridge::new(VERSION);
 
     static DESCRIPTORS: StaticCell<([u8; 128], [u8; 32], [u8; 64])> = StaticCell::new();
     let (configuration, bos, control) = DESCRIPTORS.init(([0; 128], [0; 32], [0; 64]));
@@ -67,13 +67,7 @@ async fn main(spawner: Spawner) {
             };
             let good = if line == b"!selftest" { self_test(&mut wire).await } else { 0 };
             match bridge.line(&line, now(), wire.level(), || good, &mut life) {
-                Handling::Answer(answer) => {
-                    port.send_line(&answer);
-                    if answer.starts_with("ok") {
-                        life.confirm();
-                        bridge.trust = life.trust();
-                    }
-                }
+                Handling::Answer(answer) => port.send_line(&answer),
                 Handling::PassOn => {
                     line.push(b'\n').ok();
                     wire.send(&line).await;

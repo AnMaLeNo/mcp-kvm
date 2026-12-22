@@ -18,8 +18,9 @@ use kvm_protocol::BAUD;
 
 use crate::Interrupts;
 
-/// Time for one character, and a good margin.
-const CHARACTER: Duration = Duration::from_micros(300);
+/// Time for two characters. The echo of a character follows that of the one before by the time of one: past that, it is
+/// lost. Waiting any longer would take the first characters of the other board for it.
+const ECHO: Duration = Duration::from_micros(2 * 10 * 1_000_000 / BAUD as u64);
 
 pub struct Wire {
     transmitter: StateMachine<'static, PIO0, 0>,
@@ -108,7 +109,7 @@ impl Wire {
                 break;
             }
             // One that does not come was lost to a collision: there is nothing more to wait for.
-            match with_timeout(CHARACTER * 10, self.receiver.rx().wait_pull()).await {
+            match with_timeout(ECHO, self.receiver.rx().wait_pull()).await {
                 Ok(character) => {
                     intact += usize::from(bytes.get(back) == Some(&((character >> 24) as u8)));
                     back += 1;

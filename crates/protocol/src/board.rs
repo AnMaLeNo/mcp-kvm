@@ -35,6 +35,10 @@ pub trait Hardware {
     fn reboot(&mut self);
     /// The same, into the chip's own USB loader.
     fn bootsel(&mut self);
+    /// How far the firmware that runs is trusted.
+    fn trust(&self) -> Trust;
+    /// The firmware that runs is to stay, if it was on trial.
+    fn update_keep(&mut self) -> Result<(), &'static str>;
     /// Prepares to receive an image of that size.
     fn update_begin(&mut self, size: u32) -> Result<(), &'static str>;
     fn update_write(&mut self, offset: u32, data: &[u8]) -> Result<(), &'static str>;
@@ -77,6 +81,7 @@ impl Update {
                 }
                 hardware.update_end(size, crc)?;
             }
+            Command::UpdateKeep => hardware.update_keep()?,
             _ => return Err("unknown command"),
         }
         Ok(())
@@ -87,11 +92,17 @@ impl Update {
 pub trait Report: Copy + Default {
     /// The same with nothing held, or None if nothing is.
     fn released(&self) -> Option<Self>;
+    /// After `before`, all it does is let go of something.
+    fn only_lets_go(&self, before: &Self) -> bool;
 }
 
 impl Report for KeyboardReport {
     fn released(&self) -> Option<Self> {
         (*self != Self::default()).then(Self::default)
+    }
+
+    fn only_lets_go(&self, before: &Self) -> bool {
+        self.mods & !before.mods == 0 && self.keys.iter().all(|key| *key == 0 || before.keys.contains(key))
     }
 }
 
@@ -99,11 +110,19 @@ impl Report for PointerReport {
     fn released(&self) -> Option<Self> {
         (self.buttons != 0).then_some(Self { buttons: 0, wheel: 0, pan: 0, ..*self })
     }
+
+    fn only_lets_go(&self, before: &Self) -> bool {
+        self.buttons & !before.buttons == 0 && (self.x, self.y, self.wheel, self.pan) == (before.x, before.y, 0, 0)
+    }
 }
 
 impl Report for MouseReport {
     fn released(&self) -> Option<Self> {
         (self.buttons != 0).then(Self::default)
+    }
+
+    fn only_lets_go(&self, before: &Self) -> bool {
+        self.buttons & !before.buttons == 0 && (self.dx, self.dy) == (0, 0)
     }
 }
 
@@ -112,22 +131,66 @@ pub struct Outbox<R, const N: usize> {
     waiting: Deque<R, N>,
     /// Handed to USB, not taken by the target yet.
     leaving: Option<R>,
-    /// Last report the target took.
+    /// It is too late for the one that is leaving: USB is to give it back.
+    late: bool,
+    /// Last report the target took, and when.
     taken: R,
+    taken_at: u64,
+    /// Least time between two reports, and when the next one may leave.
+    interval: u64,
+    next_at: u64,
 }
 
 impl<R: Report, const N: usize> Outbox<R, N> {
-    fn new(taken: R) -> Self {
-        Self { waiting: Deque::new(), leaving: None, taken }
+    fn new(taken: R, interval: u64) -> Self {
+        Self { waiting: Deque::new(), leaving: None, late: false, taken, taken_at: 0, interval, next_at: 0 }
     }
+
+    // -- the USB side ---------------------------------------------------------
+
+    /// The next report, for an interface that has none any more.
+    pub fn next(&mut self, now: u64) -> Option<R> {
+        if self.leaving.is_some() || now < self.next_at {
+            return None;
+        }
+        self.leaving = self.waiting.pop_front();
+        if self.leaving.is_some() {
+            self.next_at = now + self.interval;
+        }
+        self.leaving
+    }
+
+    /// The target has not come for the report handed to USB, and is not to have it any more.
+    pub fn is_late(&self) -> bool {
+        self.late
+    }
+
+    /// The report handed to USB has left it: taken by the target, or given back.
+    pub fn left(&mut self, taken: bool, now: u64) {
+        let Some(report) = self.leaving.take() else { return };
+        if taken {
+            (self.taken, self.taken_at) = (report, now);
+        }
+        if core::mem::take(&mut self.late) && self.waiting.is_empty() {
+            self.release().ok();
+        }
+    }
+
+    // -- the side of the commands ---------------------------------------------
 
     /// What the target will see once everything here has left.
     fn latest(&self) -> R {
-        *self.waiting.back().or(self.leaving.as_ref()).unwrap_or(&self.taken)
+        let leaving = self.leaving.as_ref().filter(|_| !self.late);
+        *self.waiting.back().or(leaving).unwrap_or(&self.taken)
     }
 
     fn room(&self) -> usize {
         N - self.waiting.len()
+    }
+
+    /// How many reports the target has not taken.
+    fn count(&self) -> u16 {
+        self.waiting.len() as u16 + u16::from(self.leaving.is_some())
     }
 
     fn push(&mut self, report: R) -> Result<(), &'static str> {
@@ -138,22 +201,27 @@ impl<R: Report, const N: usize> Outbox<R, N> {
         self.latest().released().map_or(Ok(()), |report| self.push(report))
     }
 
-    fn is_empty(&self) -> bool {
-        self.waiting.is_empty() && self.leaving.is_none()
+    /// Forgets what the target has not taken, and lets go of what it last saw held.
+    fn abandon(&mut self) {
+        self.waiting.clear();
+        self.late = self.leaving.is_some();
+        if !self.late {
+            self.release().ok();
+        }
     }
 
-    fn next(&mut self) -> Option<R> {
-        if self.leaving.is_none() {
-            self.leaving = self.waiting.pop_front();
-            return self.leaving;
+    /// The target has set the board up anew, or lost it: what was on its way is gone,
+    /// and it remembers nothing held. True if that was more than letting go.
+    fn restart(&mut self) -> bool {
+        let leaving = self.leaving.as_ref().filter(|_| !self.late);
+        let mut before = &self.taken;
+        let mut lost = false;
+        for report in leaving.into_iter().chain(&self.waiting) {
+            lost |= !report.only_lets_go(before);
+            before = report;
         }
-        None
-    }
-
-    fn taken(&mut self) {
-        if let Some(report) = self.leaving.take() {
-            self.taken = report;
-        }
+        *self = Self::new(self.taken.released().unwrap_or(self.taken), self.interval);
+        lost
     }
 }
 
@@ -170,38 +238,33 @@ pub struct Usb {
 /// The target board.
 pub struct Target {
     pub usb: Usb,
-    pub trust: Trust,
+    pub keyboard: Outbox<KeyboardReport, 512>,
+    pub pointer: Outbox<PointerReport, 128>,
+    pub mouse: Outbox<MouseReport, 256>,
     version: &'static str,
-    keyboard: Outbox<KeyboardReport, 512>,
-    pointer: Outbox<PointerReport, 128>,
-    mouse: Outbox<MouseReport, 256>,
     update: Update,
-    /// When the next keyboard report may leave.
-    key_at: u64,
-    /// When the target last took something, or was last expected to.
-    progress_at: u64,
     command_at: u64,
-    /// A `sync` waits for its answer, with the number of its frame.
-    syncing: Option<Option<u16>>,
+    /// A `sync` waits for its answer, with the number of its frame, since then.
+    syncing: Option<(Option<u16>, u64)>,
+    /// The target restarted, or let the board down, with something on its way to it.
+    lost: bool,
     /// The last frame carried out, and what was answered.
     answered: Option<(u16, Text)>,
 }
 
 impl Target {
-    pub fn new(version: &'static str, trust: Trust) -> Self {
+    pub fn new(version: &'static str) -> Self {
         let centre = PointerReport { x: POINTER_MAX / 2, y: POINTER_MAX / 2, ..PointerReport::default() };
         Self {
             usb: Usb::default(),
-            trust,
+            keyboard: Outbox::new(KeyboardReport::default(), KEY_INTERVAL_MS),
+            pointer: Outbox::new(centre, 0),
+            mouse: Outbox::new(MouseReport::default(), 0),
             version,
-            keyboard: Outbox::new(KeyboardReport::default()),
-            pointer: Outbox::new(centre),
-            mouse: Outbox::new(MouseReport::default()),
             update: Update::default(),
-            key_at: 0,
-            progress_at: 0,
             command_at: 0,
             syncing: None,
+            lost: false,
             answered: None,
         }
     }
@@ -217,7 +280,7 @@ impl Target {
         };
         if let Some(repeated) = number {
             // The server did not get the answer: the command must not be carried out twice.
-            if self.syncing == Some(number) {
+            if self.syncing.is_some_and(|(syncing, _)| syncing == number) {
                 return Some(answer(number, WAIT));
             }
             if let Some((last, text)) = &self.answered
@@ -230,8 +293,7 @@ impl Target {
         self.command_at = now;
         let command = Command::parse(text);
         if command == Ok(Command::Sync) {
-            self.syncing = Some(number);
-            self.progress_at = now;
+            self.syncing = Some((number, now));
             return self.tick(now);
         }
         let mut text = Text::new();
@@ -246,44 +308,44 @@ impl Target {
         Some(self.answer(number, text))
     }
 
-    /// True once a command has been understood: this firmware can be reached.
-    pub fn heard(&self) -> bool {
-        self.command_at != 0
-    }
-
     /// To be called now and then, and whenever the target takes a report. Gives
     /// the answer to a `sync` when its time has come.
     pub fn tick(&mut self, now: u64) -> Option<Answer> {
-        if now.saturating_sub(self.command_at) > HELD_MS {
-            self.command_at = now;
-            self.release().ok();
-        }
-        let number = self.syncing?;
-        let text = if self.keyboard.is_empty() && self.pointer.is_empty() && self.mouse.is_empty() {
-            "ok"
-        } else if now.saturating_sub(self.progress_at) > STALL_MS {
-            // Forget what is waiting, then let go of what the target last saw held.
-            self.forget();
-            self.release().ok();
-            "err timeout"
-        } else {
+        let Some((number, since)) = self.syncing else {
+            if now.saturating_sub(self.command_at) > HELD_MS {
+                self.command_at = now;
+                self.lost = false;
+                self.release().ok();
+            }
             return None;
         };
-        debug_assert!(text == "ok" || &text[4..] == NOT_TAKEN);
+        let progress_at = since.max(self.keyboard.taken_at).max(self.pointer.taken_at).max(self.mouse.taken_at);
+        let waiting = self.keyboard.count() + self.pointer.count() + self.mouse.count();
+        let mut text = Text::new();
+        if self.lost || (waiting > 0 && now.saturating_sub(progress_at) > STALL_MS) {
+            self.lost = false;
+            self.keyboard.abandon();
+            self.pointer.abandon();
+            self.mouse.abandon();
+            _ = write!(text, "err {NOT_TAKEN}");
+        } else if waiting == 0 {
+            // Its age tells the server whether this board is the one that got what was sent before.
+            _ = write!(text, "ok up={now}");
+        } else {
+            return None;
+        }
         self.syncing = None;
-        Some(self.answer(number, Text::try_from(text).unwrap_or_default()))
+        Some(self.answer(number, text))
     }
 
+    /// Only a frame is remembered: a line damaged into something else must not make the board forget what it has
+    /// carried out, since the server is about to send it again.
     fn answer(&mut self, number: Option<u16>, text: Text) -> Answer {
         let line = answer(number, &text);
-        self.answered = number.map(|number| (number, text));
+        if let Some(number) = number {
+            self.answered = Some((number, text));
+        }
         line
-    }
-
-    fn forget(&mut self) {
-        self.keyboard.waiting.clear();
-        self.pointer.waiting.clear();
-        self.mouse.waiting.clear();
     }
 
     fn release(&mut self) -> Result<(), &'static str> {
@@ -305,7 +367,6 @@ impl Target {
                 write!(text, "ok {words}").map_err(|_| "too long")?;
             }
             Command::Info => {
-                let count = |n: usize, leaving: bool| n as u16 + u16::from(leaving);
                 let info = Info {
                     version: self.version,
                     mounted: self.usb.mounted,
@@ -313,13 +374,9 @@ impl Target {
                     configurations: self.usb.configurations,
                     boot: self.usb.boot,
                     leds: self.usb.leds,
-                    waiting: (
-                        count(self.keyboard.waiting.len(), self.keyboard.leaving.is_some()),
-                        count(self.pointer.waiting.len(), self.pointer.leaving.is_some()),
-                        count(self.mouse.waiting.len(), self.mouse.leaving.is_some()),
-                    ),
+                    waiting: (self.keyboard.count(), self.pointer.count(), self.mouse.count()),
                     uptime_ms: now,
-                    trust: self.trust,
+                    trust: hardware.trust(),
                     wire: None,
                 };
                 _ = write!(text, "ok {info}");
@@ -335,8 +392,11 @@ impl Target {
             Command::Wheel { dy, dx } => {
                 self.pointer.push(PointerReport { wheel: *dy, pan: *dx, ..self.pointer.latest() })?;
             }
-            Command::Release => self.release()?,
-            Command::UpdateBegin { .. } | Command::UpdateData { .. } | Command::UpdateEnd => {
+            Command::Release => {
+                self.lost = false;
+                self.release()?;
+            }
+            Command::UpdateBegin { .. } | Command::UpdateData { .. } | Command::UpdateEnd | Command::UpdateKeep => {
                 self.update.carry_out(command, hardware)?;
             }
             Command::Reboot => hardware.reboot(),
@@ -368,59 +428,29 @@ impl Target {
 
     // -- the USB side ---------------------------------------------------------
 
-    /// The target has set the board up, or lost it: what was on its way is gone,
-    /// and the target remembers nothing held.
+    /// The target has set the board up, or lost it.
     pub fn usb_changed(&mut self, mounted: bool) {
         self.usb.mounted = mounted;
         self.usb.configurations += u32::from(mounted);
-        self.forget();
-        self.keyboard = Outbox::new(KeyboardReport::default());
-        self.pointer = Outbox::new(self.pointer.taken.released().unwrap_or(self.pointer.taken));
-        self.mouse = Outbox::new(MouseReport::default());
+        self.lost |= self.keyboard.restart() | self.pointer.restart() | self.mouse.restart();
     }
 
-    /// Something waits to be sent.
+    /// The bus was reset: whoever is at the other end has everything to ask again.
+    pub fn usb_reset(&mut self) {
+        if self.usb.mounted {
+            self.usb_changed(false);
+        }
+        self.usb = Usb { configurations: self.usb.configurations, ..Usb::default() };
+    }
+
+    /// Something is to be sent.
     pub fn is_waiting(&self) -> bool {
         !(self.keyboard.waiting.is_empty() && self.pointer.waiting.is_empty() && self.mouse.waiting.is_empty())
-    }
-
-    /// The next report for a free interface; [`Self::keyboard_taken`] says when the target has it.
-    pub fn next_keyboard(&mut self, now: u64) -> Option<KeyboardReport> {
-        if now < self.key_at {
-            return None;
-        }
-        let report = self.keyboard.next()?;
-        self.key_at = now + KEY_INTERVAL_MS;
-        Some(report)
-    }
-
-    pub fn next_pointer(&mut self) -> Option<PointerReport> {
-        self.pointer.next()
-    }
-
-    pub fn next_mouse(&mut self) -> Option<MouseReport> {
-        self.mouse.next()
-    }
-
-    pub fn keyboard_taken(&mut self, now: u64) {
-        self.keyboard.taken();
-        self.progress_at = now;
-    }
-
-    pub fn pointer_taken(&mut self, now: u64) {
-        self.pointer.taken();
-        self.progress_at = now;
-    }
-
-    pub fn mouse_taken(&mut self, now: u64) {
-        self.mouse.taken();
-        self.progress_at = now;
     }
 }
 
 /// The bridge board: passes lines on, and answers those that start with `!`.
 pub struct Bridge {
-    pub trust: Trust,
     version: &'static str,
     update: Update,
 }
@@ -439,8 +469,8 @@ pub enum Handling {
 }
 
 impl Bridge {
-    pub fn new(version: &'static str, trust: Trust) -> Self {
-        Self { trust, version, update: Update::default() }
+    pub fn new(version: &'static str) -> Self {
+        Self { version, update: Update::default() }
     }
 
     /// `wire` is the level of the wire; `self_test` sends characters on it and
@@ -466,7 +496,7 @@ impl Bridge {
                         version: self.version,
                         wire: Some(wire),
                         uptime_ms: now,
-                        trust: self.trust,
+                        trust: hardware.trust(),
                         ..Info::default()
                     };
                     _ = write!(text, "ok {info}");
@@ -542,6 +572,7 @@ mod tests {
         image: std::vec::Vec<u8>,
         installed: bool,
         rebooted: bool,
+        kept: bool,
     }
 
     impl Hardware for Fake {
@@ -549,6 +580,13 @@ mod tests {
             self.rebooted = true;
         }
         fn bootsel(&mut self) {}
+        fn trust(&self) -> Trust {
+            if self.kept { Trust::Confirmed } else { Trust::Trial }
+        }
+        fn update_keep(&mut self) -> Result<(), &'static str> {
+            self.kept = true;
+            Ok(())
+        }
         fn update_begin(&mut self, size: u32) -> Result<(), &'static str> {
             self.image.clear();
             if size > 100_000 { Err("too big") } else { Ok(()) }
@@ -566,7 +604,7 @@ mod tests {
     }
 
     fn board() -> Target {
-        let mut board = Target::new("1.0.0", Trust::Confirmed);
+        let mut board = Target::new("1.0.0");
         board.usb_changed(true);
         board
     }
@@ -580,15 +618,15 @@ mod tests {
         let mut reports = vec![];
         while board.is_waiting() {
             *now += KEY_INTERVAL_MS;
-            if let Some(report) = board.next_keyboard(*now) {
+            if let Some(report) = board.keyboard.next(*now) {
                 reports.push(report);
-                board.keyboard_taken(*now);
+                board.keyboard.left(true, *now);
             }
-            if board.next_pointer().is_some() {
-                board.pointer_taken(*now);
+            if board.pointer.next(0).is_some() {
+                board.pointer.left(true, *now);
             }
-            if board.next_mouse().is_some() {
-                board.mouse_taken(*now);
+            if board.mouse.next(0).is_some() {
+                board.mouse.left(true, *now);
             }
         }
         reports
@@ -617,23 +655,23 @@ mod tests {
     fn keyboard_reports_are_spaced() {
         let mut board = board();
         say(&mut board, "t 0004");
-        assert_eq!(board.next_keyboard(100), Some(keys(0, 4)));
-        assert_eq!(board.next_keyboard(200), None, "the first one has not been taken");
-        board.keyboard_taken(101);
-        assert_eq!(board.next_keyboard(100 + KEY_INTERVAL_MS - 1), None);
-        assert_eq!(board.next_keyboard(100 + KEY_INTERVAL_MS), Some(keys(0, 0)));
+        assert_eq!(board.keyboard.next(100), Some(keys(0, 4)));
+        assert_eq!(board.keyboard.next(200), None, "the first one has not been taken");
+        board.keyboard.left(true, 101);
+        assert_eq!(board.keyboard.next(100 + KEY_INTERVAL_MS - 1), None);
+        assert_eq!(board.keyboard.next(100 + KEY_INTERVAL_MS), Some(keys(0, 0)));
     }
 
     #[test]
     fn sync_waits_for_the_target() {
         let mut board = board();
-        assert_eq!(say(&mut board, "sync"), "ok");
+        assert_eq!(say(&mut board, "sync"), "ok up=1");
         say(&mut board, "k 0 4");
         assert_eq!(say(&mut board, "sync"), "(later)");
-        assert_eq!(board.next_keyboard(2), Some(keys(0, 4)));
+        assert_eq!(board.keyboard.next(2), Some(keys(0, 4)));
         assert_eq!(board.tick(3), None, "sent, not taken yet");
-        board.keyboard_taken(4);
-        assert_eq!(board.tick(4).unwrap(), "ok");
+        board.keyboard.left(true, 4);
+        assert_eq!(board.tick(4).unwrap(), "ok up=4");
         assert_eq!(board.tick(5), None, "answered once");
     }
 
@@ -641,8 +679,8 @@ mod tests {
     fn a_target_that_takes_nothing_is_given_up() {
         let mut board = board();
         say(&mut board, "k 1 4");
-        let held = board.next_keyboard(1).unwrap();
-        board.keyboard_taken(1);
+        let held = board.keyboard.next(1).unwrap();
+        board.keyboard.left(true, 1);
         say(&mut board, "t 0005 0006");
         assert_eq!(say(&mut board, "sync"), "(later)");
         assert_eq!(board.tick(STALL_MS), None);
@@ -660,13 +698,13 @@ mod tests {
         say(&mut board, "p 1 100 200");
         say(&mut board, "m 2 5 5");
         say(&mut board, "r");
-        assert_eq!(board.next_pointer(), Some(PointerReport { buttons: 1, x: 100, y: 200, wheel: 0, pan: 0 }));
-        board.pointer_taken(0);
-        assert_eq!(board.next_pointer(), Some(PointerReport { buttons: 0, x: 100, y: 200, wheel: 0, pan: 0 }));
-        assert_eq!(board.next_mouse(), Some(MouseReport { buttons: 2, dx: 5, dy: 5 }));
-        board.mouse_taken(0);
-        assert_eq!(board.next_mouse(), Some(MouseReport::default()));
-        assert_eq!(board.next_keyboard(9), None);
+        assert_eq!(board.pointer.next(0), Some(PointerReport { buttons: 1, x: 100, y: 200, wheel: 0, pan: 0 }));
+        board.pointer.left(true, 0);
+        assert_eq!(board.pointer.next(0), Some(PointerReport { buttons: 0, x: 100, y: 200, wheel: 0, pan: 0 }));
+        assert_eq!(board.mouse.next(0), Some(MouseReport { buttons: 2, dx: 5, dy: 5 }));
+        board.mouse.left(true, 0);
+        assert_eq!(board.mouse.next(0), Some(MouseReport::default()));
+        assert_eq!(board.keyboard.next(9), None);
     }
 
     #[test]
@@ -687,8 +725,8 @@ mod tests {
         say(&mut board, "w -1 2");
         say(&mut board, "w 3");
         let mut next = || {
-            let report = board.next_pointer().unwrap();
-            board.pointer_taken(0);
+            let report = board.pointer.next(0).unwrap();
+            board.pointer.left(true, 0);
             (report.x, report.y, report.wheel, report.pan)
         };
         assert_eq!([next(), next(), next()], [(10, 20, 0, 0), (10, 20, -1, 2), (10, 20, 3, 0)]);
@@ -702,6 +740,12 @@ mod tests {
         assert_eq!(first, frame(5, "ok").to_string());
         assert_eq!(say(&mut board, &line), first);
         assert_eq!(drain(&mut board, &mut 0).len(), 2);
+        // Nor when the wire has made something else of the line meanwhile.
+        for damaged in ["0005 t 0004", &line[1..], &line.replace("t", "u")] {
+            assert!(say(&mut board, damaged).starts_with("err"));
+            assert_eq!(say(&mut board, &line), first);
+        }
+        assert!(!board.is_waiting());
         // The same text under another number is another command.
         say(&mut board, &frame(6, "t 0004").to_string());
         assert_eq!(drain(&mut board, &mut 0).len(), 2);
@@ -714,10 +758,10 @@ mod tests {
         let sync = frame(2, "sync").to_string();
         assert_eq!(say(&mut board, &sync), "(later)");
         assert_eq!(say(&mut board, &sync), frame(2, "wait").to_string());
-        board.next_keyboard(1);
-        board.keyboard_taken(1);
+        board.keyboard.next(1);
+        board.keyboard.left(true, 1);
         let answer = board.tick(1).unwrap();
-        assert_eq!(answer, frame(2, "ok").to_string().as_str());
+        assert_eq!(answer, frame(2, "ok up=1").to_string().as_str());
         assert_eq!(say(&mut board, &sync), answer.as_str(), "its answer was lost: the same again");
     }
 
@@ -727,21 +771,104 @@ mod tests {
         let line = frame(5, "t 0004").to_string().replace("0004", "0005");
         assert_eq!(say(&mut board, &line), "err damaged");
         assert!(!board.is_waiting());
-        assert!(!board.heard());
+    }
+
+    #[test]
+    fn a_report_that_comes_too_late_is_taken_back() {
+        let mut board = board();
+        say(&mut board, "t 0004 0005");
+        assert_eq!(board.keyboard.next(1), Some(keys(0, 4)));
+        assert_eq!(say(&mut board, "sync"), "(later)");
+        assert!(!board.keyboard.is_late());
+        assert_eq!(board.tick(STALL_MS + 2).unwrap(), "err timeout");
+        assert!(board.keyboard.is_late(), "it is still in the hands of USB");
+        board.keyboard.left(false, 6000);
+        assert_eq!(drain(&mut board, &mut 6000), [], "nothing was typed: there is nothing to let go");
+
+        // The target may come for it at that very moment: the key is then held, and has to be let go.
+        say(&mut board, "t 0004 0005");
+        board.keyboard.next(6000);
+        assert_eq!(board.line(b"sync", 6001, &mut Fake::default()), None);
+        assert_eq!(board.tick(6002 + STALL_MS).unwrap(), "err timeout");
+        board.keyboard.left(true, 12_000);
+        assert_eq!(drain(&mut board, &mut 12_000), [keys(0, 0)]);
+        // What follows is not touched.
+        say(&mut board, "t 0006");
+        assert_eq!(drain(&mut board, &mut 13_000), [keys(0, 6), keys(0, 0)]);
     }
 
     #[test]
     fn a_restarted_target_remembers_nothing_held() {
         let mut board = board();
         say(&mut board, "k 1 4");
-        board.next_keyboard(1);
-        board.keyboard_taken(1);
-        say(&mut board, "t 0005");
+        board.keyboard.next(1);
+        board.keyboard.left(true, 1);
         board.usb_changed(false);
         board.usb_changed(true);
         assert_eq!(board.usb.configurations, 2);
         assert!(!board.is_waiting());
-        assert_eq!(say(&mut board, "sync"), "ok");
+        assert_eq!(say(&mut board, "sync"), "ok up=1");
+        assert_eq!(say(&mut board, "r"), "ok");
+        assert!(!board.is_waiting());
+    }
+
+    #[test]
+    fn a_restart_of_the_target_is_not_taken_for_success() {
+        let mut board = board();
+        let take = |board: &mut Target| {
+            board.keyboard.next(100).unwrap();
+            board.keyboard.left(true, 100);
+        };
+        say(&mut board, "t 0004 0005");
+        take(&mut board);
+        board.usb_reset();
+        board.usb_changed(true);
+        assert_eq!(say(&mut board, "sync"), "err timeout", "the second key is lost");
+        assert_eq!(say(&mut board, "sync"), "ok up=1", "it has been said");
+
+        // Ctrl+Alt+Del restarts the target before it takes the end of it: nothing is missing.
+        say(&mut board, "k 5");
+        say(&mut board, "k 5 4c");
+        say(&mut board, "k 5");
+        say(&mut board, "k");
+        board.keyboard.next_at = 0;
+        take(&mut board);
+        board.keyboard.next_at = 0;
+        take(&mut board);
+        board.usb_reset();
+        board.usb_changed(true);
+        assert_eq!(say(&mut board, "sync"), "ok up=1");
+
+        // The same with the mouse: a button let go does not count, a move does.
+        say(&mut board, "m 1 0 0");
+        say(&mut board, "m 0 0 0");
+        board.mouse.next(0);
+        board.mouse.left(true, 0);
+        board.usb_reset();
+        assert_eq!(say(&mut board, "sync"), "ok up=1");
+        say(&mut board, "p 0 1 1");
+        board.usb_reset();
+        board.usb_changed(true);
+        assert_eq!(say(&mut board, "sync"), "err timeout");
+
+        // What a server left without asking about it does not count against the next one.
+        for forgiven in ["r", ""] {
+            say(&mut board, "t 0004");
+            board.usb_changed(true);
+            say(&mut board, forgiven);
+            if forgiven.is_empty() {
+                board.tick(HELD_MS + 2);
+            }
+            assert_eq!(say(&mut board, "sync"), "ok up=1");
+        }
+    }
+
+    #[test]
+    fn a_reset_of_the_bus_wakes_the_board_up() {
+        let mut board = board();
+        board.usb = Usb { suspended: true, boot: (true, true), leds: 2, ..board.usb };
+        board.usb_reset();
+        assert_eq!(board.usb, Usb { configurations: 1, ..Usb::default() });
     }
 
     #[test]
@@ -782,19 +909,22 @@ mod tests {
             assert_eq!(tell(command), "ok");
         }
         assert_eq!(tell(Command::UpdateEnd), "ok");
+        assert!(tell(Command::Info).ends_with("fw=trial"));
+        assert_eq!(tell(Command::UpdateKeep), "ok");
+        assert!(tell(Command::Info).ends_with("fw=confirmed"));
         assert!(hardware.installed);
         assert_eq!(hardware.image, image);
     }
 
     #[test]
     fn the_bridge_answers_for_itself_only() {
-        let mut bridge = Bridge::new("1.0.0", Trust::Confirmed);
+        let mut bridge = Bridge::new("1.0.0");
         let mut say = |line: &str| bridge.line(line.as_bytes(), 7, true, || 32, &mut Fake::default());
         assert_eq!(say("info"), Handling::PassOn);
         assert_eq!(say(&frame(1, "k").to_string()), Handling::PassOn);
         let told = |text: &str| Handling::Answer(text.try_into().unwrap());
         assert_eq!(say("!ping"), told("ok mcp-kvm-bridge 1.0.0"));
-        assert_eq!(say("!info"), told("ok ver=1.0.0 wire=1 up=7 fw=confirmed"));
+        assert_eq!(say("!info"), told("ok ver=1.0.0 wire=1 up=7 fw=trial"));
         assert_eq!(say("!selftest"), told("ok 32/32"));
         assert_eq!(say("!k 0 4"), told("err unknown command"));
         assert_eq!(say("!"), told("err unknown command"));

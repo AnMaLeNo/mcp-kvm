@@ -3,6 +3,7 @@
 //! - `cargo xtask firmware`: the firmwares, each packed with its loader in a .uf2 file:
 //!   to be copied to a board the first time, then sent by `mcp-kvm flash`.
 //! - `cargo xtask selector`: the boot selector, as a program that needs no library.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -14,6 +15,7 @@ const STATE: u32 = 0x1000_6000;
 const FIRMWARE: u32 = 0x1000_7000;
 const FIRMWARE_MOST: usize = 96 * 1024;
 const PAGE: usize = 256;
+const SECTOR: usize = 4096;
 
 fn main() -> ExitCode {
     let result = match std::env::args().nth(1).as_deref() {
@@ -79,7 +81,7 @@ fn firmware() -> Result<()> {
             return Err(format!("{name}: {} bytes at {start:#x} do not fit their place", bytes.len()));
         }
         // An erased state: the loader takes what a former program left there for its own notes otherwise.
-        let state = (STATE, vec![0xff; 4096]);
+        let state = (STATE, vec![0xff; SECTOR]);
         let pieces: Vec<_> = loader.iter().chain([&state]).chain(&image).collect();
         let file = output.join(format!("{name}.uf2"));
         std::fs::write(&file, pack(&pieces)).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
@@ -143,23 +145,70 @@ fn loaded(file: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
 }
 
 /// A UF2 file: pages of 256 bytes, each in a block that says where it goes.
+///
+/// The chip erases one sector for every 16 blocks it receives: the one that the first of them goes to. A sector has 16
+/// pages, so that only works with whole sectors, in order; otherwise it erases what it has just written (this is
+/// RP2040-E14 in the datasheet).
 fn pack(pieces: &[&(u32, Vec<u8>)]) -> Vec<u8> {
-    let pages: Vec<(u32, &[u8])> = pieces
-        .iter()
-        .flat_map(|(start, bytes)| {
-            bytes.chunks(PAGE).enumerate().map(move |(i, page)| (start + (i * PAGE) as u32, page))
-        })
-        .collect();
-    let mut file = Vec::with_capacity(pages.len() * 512);
-    for (i, (place, page)) in pages.iter().enumerate() {
+    let mut sectors: BTreeMap<u32, [u8; SECTOR]> = BTreeMap::new();
+    for (start, bytes) in pieces {
+        for (place, byte) in (*start..).zip(bytes) {
+            let offset = place as usize % SECTOR;
+            sectors.entry(place - offset as u32).or_insert([0xff; SECTOR])[offset] = *byte;
+        }
+    }
+    let pages = sectors.iter().flat_map(|(place, sector)| (*place..).step_by(PAGE).zip(sector.chunks(PAGE)));
+    let count = sectors.len() * SECTOR / PAGE;
+    let mut file = Vec::with_capacity(count * 512);
+    for (i, (place, page)) in pages.enumerate() {
         const RP2040: u32 = 0xe48b_ff56;
-        let header = [0x0a32_4655, 0x9e5d_5157, 0x2000, *place, PAGE as u32, i as u32, pages.len() as u32, RP2040];
+        let header = [0x0a32_4655, 0x9e5d_5157, 0x2000, place, PAGE as u32, i as u32, count as u32, RP2040];
         file.extend(header.iter().flat_map(|word: &u32| word.to_le_bytes()));
         let end = file.len() + 476;
         file.extend_from_slice(page);
-        file.resize(file.len() + PAGE - page.len(), 0xff);
         file.resize(end, 0);
         file.extend(0x0ab1_6f30_u32.to_le_bytes());
     }
     file
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// What the chip has in its flash memory after a file was copied to its drive.
+    fn copied(file: &[u8]) -> Vec<u8> {
+        let mut flash = vec![0x5a; 2 << 20];
+        let mut erased = HashSet::new();
+        for block in file.chunks(512) {
+            let word = |at: usize| u32::from_le_bytes(block[at..at + 4].try_into().unwrap()) as usize;
+            let (place, length, number) = (word(12) - 0x1000_0000, word(16), word(20));
+            if erased.insert(number / 16) {
+                let sector = place - place % SECTOR;
+                flash[sector..sector + SECTOR].fill(0xff);
+            }
+            // Writing only turns ones into zeros.
+            for (cell, byte) in flash[place..place + length].iter_mut().zip(&block[32..]) {
+                *cell &= byte;
+            }
+        }
+        flash
+    }
+
+    #[test]
+    fn the_chip_ends_up_with_what_was_packed() {
+        // As the loader comes: its end first, then its start, neither of them on whole sectors.
+        let pieces: [(u32, Vec<u8>); 4] = [
+            (0x1000_0100, (0..8000).map(|i| (i * 7) as u8).collect()),
+            (0x1000_0000, vec![0x12; 256]),
+            (STATE, vec![0xff; SECTOR]),
+            (FIRMWARE, (0..34_000).map(|i| (i * 13 / 5) as u8).collect()),
+        ];
+        let flash = copied(&pack(&pieces.iter().collect::<Vec<_>>()));
+        for (place, bytes) in &pieces {
+            let start = (*place - 0x1000_0000) as usize;
+            assert!(flash[start..start + bytes.len()] == bytes[..], "{place:#x}");
+        }
+    }
 }

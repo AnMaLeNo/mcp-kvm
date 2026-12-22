@@ -2,8 +2,9 @@
 //!
 //! - A watchdog restarts a board that hangs.
 //! - A new firmware arrives by the same way as the commands, is checked, and put in
-//!   place by the loader. It is on trial until it has understood a command: without
-//!   one within a minute, or if it hangs, the previous firmware comes back.
+//!   place by the loader. It is on trial until the server, which has heard it answer,
+//!   says to keep it: otherwise the previous one comes back within a minute, or as soon
+//!   as the new one hangs.
 use core::cell::RefCell;
 
 use embassy_boot_rp::{AlignedBuffer, BlockingFirmwareState, FirmwareUpdaterConfig, State};
@@ -61,17 +62,6 @@ impl Life {
         Self { watchdog, spare: places.dfu, state, trust, restart: None }
     }
 
-    pub fn trust(&self) -> Trust {
-        self.trust
-    }
-
-    /// A command was understood: this firmware can be reached, and stays.
-    pub fn confirm(&mut self) {
-        if self.trust == Trust::Trial && self.state.mark_booted().is_ok() {
-            self.trust = Trust::Confirmed;
-        }
-    }
-
     /// To be called at every turn.
     pub fn tick(&mut self, now: u64) {
         self.watchdog.feed(HANG);
@@ -99,13 +89,27 @@ impl Hardware for Life {
         self.restart(Restart::UsbLoader);
     }
 
+    fn trust(&self) -> Trust {
+        self.trust
+    }
+
+    fn update_keep(&mut self) -> Result<(), &'static str> {
+        if self.trust == Trust::Trial {
+            self.state.mark_booted().map_err(|_| "cannot keep it")?;
+            self.trust = Trust::Confirmed;
+        }
+        Ok(())
+    }
+
     fn update_begin(&mut self, size: u32) -> Result<(), &'static str> {
+        // The previous firmware is still in the spare place.
+        if self.trust == Trust::Trial {
+            return Err("this firmware is on trial: keep it first");
+        }
         // The loader keeps one sector of the spare place for itself.
         if size == 0 || size > self.spare.capacity() as u32 - SECTOR {
             return Err("wrong size");
         }
-        // Not while on trial: the previous firmware is still in the spare place.
-        self.confirm();
         Ok(())
     }
 

@@ -88,12 +88,8 @@ struct Follow(Shared);
 
 impl Handler for Follow {
     fn reset(&mut self) {
-        let mut target = self.0.borrow_mut();
-        if target.usb.mounted {
-            target.usb_changed(false);
-        }
-        // Whoever comes next has to ask for the boot protocol again.
-        target.usb.boot = (false, false);
+        self.0.borrow_mut().usb_reset();
+        MAY_WAKE.store(false, Ordering::Relaxed);
     }
 
     fn configured(&mut self, configured: bool) {
@@ -129,7 +125,7 @@ async fn main(spawner: Spawner) {
     }
     let mut life = Life::new(flash, p.WATCHDOG);
     let mut wire = Wire::new(p.PIO0, p.PIN_2);
-    let target: Shared = TARGET.init(RefCell::new(Target::new(VERSION, life.trust())));
+    let target: Shared = TARGET.init(RefCell::new(Target::new(VERSION)));
 
     let (configuration, bos, control) = DESCRIPTORS.init(([0; 256], [0; 32], [0; 64]));
     let driver = Driver::new(p.USB, Interrupts);
@@ -200,14 +196,10 @@ async fn main(spawner: Spawner) {
 }
 
 fn hear(line: Option<&[u8]>, now: u64, target: Shared, life: &mut Life) -> Option<Answer> {
-    let Some(line) = line else { return "err line too long".try_into().ok() };
-    let mut target = target.borrow_mut();
-    let answer = target.line(line, now, life);
-    if target.heard() {
-        life.confirm();
-        target.trust = life.trust();
+    match line {
+        Some(line) => target.borrow_mut().line(line, now, life),
+        None => "err line too long".try_into().ok(),
     }
-    answer
 }
 
 fn interface(builder: &mut Builder<'static, UsbDriver>, target: Shared, interface: Interface) -> Writer {
@@ -232,54 +224,59 @@ fn interface(builder: &mut Builder<'static, UsbDriver>, target: Shared, interfac
 /// Sends the reports of an interface one by one. Each waits for the target to have
 /// taken the one before: that is what makes `sync` mean something.
 macro_rules! run_interface {
-    ($name:ident, $interface:expr, |$target:ident, $now:ident| $next:expr, $taken:expr) => {
+    ($name:ident, $interface:expr, $outbox:ident, |$target:ident, $report:ident| $bytes:expr) => {
         #[embassy_executor::task]
         async fn $name(mut writer: Writer, target: Shared) -> ! {
             loop {
                 writer.ready().await;
                 let report = {
-                    let ($target, $now) = (&mut *target.borrow_mut(), now());
-                    if $target.usb.mounted && !$target.usb.suspended { $next } else { None }
+                    let $target = &mut *target.borrow_mut();
+                    let next =
+                        if $target.usb.mounted && !$target.usb.suspended { $target.$outbox.next(now()) } else { None };
+                    next.map(|$report| $bytes)
                 };
                 let Some(report) = report else {
                     Timer::after_micros(500).await;
                     continue;
                 };
-                writer.write(report.as_ref()).await.ok();
-                // Still there: the target has not come for it.
-                while pac::USB_DPRAM.ep_in_buffer_control($interface as usize + 1).read().available(0) {
+                writer.write(&report).await.ok();
+                let buffer = pac::USB_DPRAM.ep_in_buffer_control($interface as usize + 1);
+                let taken = loop {
+                    if !buffer.read().available(0) {
+                        break true;
+                    }
+                    // The target has not come for it for so long that it is not to have it any more.
+                    if target.borrow().$outbox.is_late() {
+                        take_back(buffer);
+                        break false;
+                    }
                     Timer::after_micros(100).await;
-                }
-                let taken: fn(&mut Target, u64) = $taken;
-                taken(&mut target.borrow_mut(), now());
+                };
+                target.borrow_mut().$outbox.left(taken, now());
             }
         }
     };
 }
 
-run_interface!(
-    run_keyboard,
-    Interface::Keyboard,
-    |target, now| target.next_keyboard(now).map(|r| r.bytes()),
-    Target::keyboard_taken
-);
-run_interface!(
-    run_pointer,
-    Interface::Pointer,
-    |target, _now| target.next_pointer().map(|r| r.bytes()),
-    Target::pointer_taken
-);
-run_interface!(
-    run_mouse,
-    Interface::Mouse,
-    |target, _now| {
-        let boot = target.usb.boot.1;
-        target.next_mouse().map(|r| {
-            if boot { heapless::Vec::<u8, 5>::from_iter(r.boot_bytes()) } else { r.bytes().into_iter().collect() }
-        })
-    },
-    Target::mouse_taken
-);
+/// Takes a report back from USB, which has not sent it. Its number, 0 or 1 in turn, goes to the next one: the target
+/// drops a report whose number it does not expect.
+fn take_back(buffer: pac::common::Reg<pac::usb_dpram::regs::EpBufferControl, pac::common::RW>) {
+    buffer.modify(|w| {
+        w.set_available(0, false);
+        w.set_full(0, false);
+        w.set_pid(0, !w.pid(0));
+    });
+}
+
+run_interface!(run_keyboard, Interface::Keyboard, keyboard, |target, report| report.bytes());
+run_interface!(run_pointer, Interface::Pointer, pointer, |target, report| report.bytes());
+run_interface!(run_mouse, Interface::Mouse, mouse, |target, report| {
+    if target.usb.boot.1 {
+        heapless::Vec::<u8, 5>::from_iter(report.boot_bytes())
+    } else {
+        report.bytes().into_iter().collect()
+    }
+});
 
 #[embassy_executor::task]
 async fn run_usb(mut device: UsbDevice<'static, UsbDriver>, target: Shared) -> ! {

@@ -19,7 +19,7 @@ pub enum Line<'a> {
     Plain(&'a str),
 }
 
-/// The line starts like a frame, or holds something else than text, and its checksum is wrong.
+/// The line starts or ends like a frame, and is not one; or it holds something else than text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Damaged;
 
@@ -47,7 +47,9 @@ fn hex4(digits: &str) -> Option<u16> {
 pub fn parse(line: &[u8]) -> Result<Line<'_>, Damaged> {
     let line = core::str::from_utf8(line).map_err(|_| Damaged)?;
     let Some(rest) = line.strip_prefix('#') else {
-        return Ok(Line::Plain(line));
+        // It may be a frame that has lost its beginning.
+        let ends_like_one = line.rsplit_once('*').is_some_and(|(_, sum)| hex4(sum).is_some());
+        return if ends_like_one { Err(Damaged) } else { Ok(Line::Plain(line)) };
     };
     let (body, sum) = line.rsplit_once('*').ok_or(Damaged)?;
     if hex4(sum) != Some(checksum(body.as_bytes())) {
@@ -105,7 +107,7 @@ mod tests {
     #[test]
     fn any_changed_character_is_noticed() {
         let line = frame(0x1234, "t 0204 0004").to_string().into_bytes();
-        for i in 1..line.len() {
+        for i in 0..line.len() {
             for bit in 0..7 {
                 let mut bad = line.clone();
                 bad[i] ^= 1 << bit;
@@ -114,6 +116,9 @@ mod tests {
         }
         for cut in 1..line.len() {
             assert_eq!(parse(&line[..cut]), Err(Damaged));
+        }
+        for cut in 1..line.len() - 4 {
+            assert_eq!(parse(&line[cut..]), Err(Damaged));
         }
     }
 
