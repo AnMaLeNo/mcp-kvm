@@ -15,6 +15,13 @@ import subprocess
 import threading
 import time
 
+try:
+    import termios
+    # pySerial lets termios.error through, and it is not an OSError.
+    PORT_ERRORS = (OSError, termios.error)
+except ImportError:  # Windows
+    PORT_ERRORS = (OSError,)
+
 USB_VID = 0x1209
 USB_PID_BRIDGE = 0x0002   # bridge board
 USB_PID_TARGET = 0x0001   # target board with its own serial port
@@ -51,20 +58,34 @@ class SerialLink(Link):
         self._ser = None
         self._lock = threading.Lock()
 
-    def _exchange(self, text: str, timeout: float) -> str:
+    def _ready(self):
+        """The port, without any late reply left in it, opened if it has to be.
+
+        Unplugging the board kills the open port for good; plugged back in, the
+        board is another port. It shows here, before anything is sent, so moving
+        to the new port cannot send a key press twice.
+        """
         import serial
+        if self._ser is not None:
+            try:
+                self._ser.reset_input_buffer()
+                return self._ser
+            except PORT_ERRORS:
+                self.close()
+        name = self._port_name or find_local_port()
+        if not name:
+            raise LinkError("board not found: no serial port with the mcp-kvm USB identity")
+        self._ser = serial.Serial(name, 115200, write_timeout=2)
+        return self._ser
+
+    def _exchange(self, text: str, timeout: float) -> str:
         with self._lock:
             try:
-                if self._ser is None:
-                    name = self._port_name or find_local_port()
-                    if not name:
-                        raise LinkError("board not found: no serial port with the mcp-kvm USB identity")
-                    self._ser = serial.Serial(name, 115200, timeout=timeout, write_timeout=2)
-                self._ser.reset_input_buffer()
-                self._ser.timeout = timeout
-                self._ser.write((text + "\n").encode("ascii"))
-                reply = self._ser.readline().decode("ascii", "replace").strip()
-            except (serial.SerialException, OSError) as e:
+                port = self._ready()
+                port.timeout = timeout
+                port.write((text + "\n").encode("ascii"))
+                reply = port.readline().decode("ascii", "replace").strip()
+            except PORT_ERRORS as e:
                 self.close()
                 raise LinkError(f"serial link to the board failed: {e}") from e
             if not reply:
