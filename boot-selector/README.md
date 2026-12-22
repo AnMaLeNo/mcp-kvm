@@ -24,7 +24,7 @@ Il ne monte jamais les disques des autres systèmes.
 | Situation | Comportement |
 |---|---|
 | Pas de réseau, broker muet, aucun souhait, souhait inconnu | démarre le système de repli (`fallback`) et le dit dans son compte rendu |
-| Le système voulu ne démarre pas : trois fois de suite, le BIOS revient au sélecteur en moins d'une minute | de même ; si c'est le système de repli, rend la main au BIOS, qui lance l'entrée suivante de son ordre |
+| Le système voulu ne démarre pas : trois fois de suite, le BIOS revient au sélecteur en moins d'une minute et demie | de même ; si c'est le système de repli, rend la main au BIOS, qui lance l'entrée suivante de son ordre |
 | Le noyau ou l'image manque, ou sa signature est refusée | GRUB rend la main au BIOS, de même |
 | Broker lent ou introuvable au premier essai | recommence jusqu'à `patience_seconds` (30 s par défaut) |
 | Réglages de la partition illisibles | prend ceux de l'image, et le dit dans son journal |

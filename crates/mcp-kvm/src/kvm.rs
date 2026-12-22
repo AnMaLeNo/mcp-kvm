@@ -222,13 +222,17 @@ impl Kvm {
             hands.keys(KeyboardReport::default())?;
             hands.sync()
         };
-        if let Err(error) = press(&mut self.hands) {
-            self.let_go_after(&error);
-            if error == Error::Stopping {
-                return Err(error);
-            }
-            return Ok(Err(format!("and Shift could not be pressed to wake it: {error}")));
+        let pressed = press(&mut self.hands);
+        if let Err(error) = &pressed {
+            self.let_go_after(error);
         }
+        let taken = match pressed {
+            Ok(()) => "after Shift was pressed to wake it",
+            // It may well be waking up: many computers set their USB devices up anew then, and lose the key.
+            Err(Error::NotTaken) => "without taking the Shift key pressed to wake it",
+            Err(Error::Stopping) => return Err(Error::Stopping),
+            Err(error) => return Ok(Err(format!("and Shift could not be pressed to wake it: {error}"))),
+        };
         for _ in 0..WAKE_LOOKS {
             self.hands.pause(Duration::from_secs(1))?;
             let (gray, _) = self.hands.camera.gray(Instant::now(), Detail::Full)?;
@@ -238,8 +242,8 @@ impl Kvm {
             }
         }
         Ok(Err(format!(
-            "and stayed black for {WAKE_LOOKS} s after Shift was pressed to wake it. The target may be off, in deep \
-             sleep, or really showing a black screen."
+            "and stayed black for {WAKE_LOOKS} s {taken}. The target may be off, in deep sleep, or really showing a \
+             black screen."
         )))
     }
 

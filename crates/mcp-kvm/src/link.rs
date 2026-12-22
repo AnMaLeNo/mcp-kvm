@@ -11,9 +11,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use kvm_protocol::BAUD;
+use kvm_protocol::board::Report;
 use kvm_protocol::command::{Command, Info, NOT_TAKEN, WAIT};
 use kvm_protocol::frame::{self, Line};
-use kvm_protocol::hid::{PID_BRIDGE, PID_TARGET_SERIAL, USB_VID};
+use kvm_protocol::hid::{KeyboardReport, MouseReport, PID_BRIDGE, PID_TARGET_SERIAL, PointerReport, USB_VID};
 use serialport::{ClearBuffer, SerialPort, SerialPortType};
 
 use crate::{Error, Result};
@@ -282,10 +283,47 @@ pub struct Board {
     channel: Box<dyn Channel>,
     dialect: Option<Dialect>,
     number: u16,
-    /// Reports sent since the target was last known to have taken everything, and since when.
-    unsynced: Option<(u32, Instant)>,
+    unsynced: Unsynced,
     /// When the last command was sent, or sent again.
     asked_at: Instant,
+}
+
+/// What was sent since the target was last known to have taken everything.
+#[derive(Default)]
+struct Unsynced {
+    reports: u32,
+    /// When the first report was sent that does more than let go of something: it does not matter if the target loses
+    /// the others by restarting, which may be what the key was pressed for.
+    since: Option<Instant>,
+    /// The last report to each interface.
+    keyboard: KeyboardReport,
+    pointer: PointerReport,
+    mouse: MouseReport,
+}
+
+impl Unsynced {
+    fn add(&mut self, command: &Command) {
+        fn does_more<R: Report>(last: &mut R, report: R) -> bool {
+            !report.only_lets_go(&std::mem::replace(last, report))
+        }
+        let (reports, matters) = match *command {
+            Command::Type(ref strokes) => {
+                self.keyboard = KeyboardReport::default();
+                (3 * strokes.len() as u32 + 1, true)
+            }
+            Command::Wheel { .. } => (1, true),
+            Command::Keys(report) => (1, does_more(&mut self.keyboard, report)),
+            Command::Pointer { buttons, x, y } => {
+                (1, does_more(&mut self.pointer, PointerReport { buttons, x, y, ..PointerReport::default() }))
+            }
+            Command::Mouse { buttons, dx, dy } => (1, does_more(&mut self.mouse, MouseReport { buttons, dx, dy })),
+            _ => return,
+        };
+        self.reports += reports;
+        if matters {
+            self.since.get_or_insert_with(Instant::now);
+        }
+    }
 }
 
 impl Board {
@@ -293,7 +331,13 @@ impl Board {
         // Not the number a previous server ended on: the board would take the
         // first command for a repetition.
         let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        Self { channel, dialect: None, number: clock.subsec_micros() as u16, unsynced: None, asked_at: Instant::now() }
+        Self {
+            channel,
+            dialect: None,
+            number: clock.subsec_micros() as u16,
+            unsynced: Unsynced::default(),
+            asked_at: Instant::now(),
+        }
     }
 
     /// Has the board carry out a command. Returns what follows "ok" in its answer.
@@ -309,14 +353,7 @@ impl Board {
     fn carry_out(&mut self, command: &Command) -> Result<String> {
         // Before anything is counted: the board may only be starting.
         self.dialect()?;
-        let reports = match command {
-            Command::Type(strokes) => 3 * strokes.len() as u32 + 1,
-            Command::Keys(_) | Command::Pointer { .. } | Command::Mouse { .. } | Command::Wheel { .. } => 1,
-            _ => 0,
-        };
-        if reports > 0 {
-            self.unsynced.get_or_insert((0, Instant::now())).0 += reports;
-        }
+        self.unsynced.add(command);
         // Writing a piece of firmware erases flash memory now and then.
         let slow = matches!(command, Command::UpdateBegin { .. } | Command::UpdateData { .. } | Command::UpdateEnd);
         let patience = Duration::from_millis(if slow { 2500 } else { 400 });
@@ -326,7 +363,7 @@ impl Board {
 
     /// Starts anew: what was sent before is not asked about any more.
     pub fn begin(&mut self) {
-        self.unsynced = None;
+        self.unsynced = Unsynced::default();
     }
 
     /// Waits until the target has taken everything sent. [`Error::NotTaken`] if it takes nothing.
@@ -334,15 +371,22 @@ impl Board {
         // The board gives up by itself when the target takes nothing for 5 s. What
         // is left to bound is a board that dies meanwhile: a report takes a boot
         // loader 0.13 s at worst.
-        let (reports, since) = self.unsynced.take().unwrap_or((0, Instant::now()));
+        let reports = std::mem::take(&mut self.unsynced.reports);
+        let since = self.unsynced.since.take();
         let limit = Duration::from_secs(7) + Duration::from_millis(400) * reports;
         let answer = self.exchange(&Command::Sync, Duration::from_secs(1), limit)?;
         let state = read_answer("sync", &answer)?;
         // A board that has started meanwhile knows nothing of what was sent before. Those of before version 1 do not
         // give their age.
         let age = state.strip_prefix("up=").and_then(|age| age.parse().ok()).map(Duration::from_millis);
-        let has_restarted = age.is_some_and(|age| age < self.asked_at.saturating_duration_since(since));
-        if has_restarted { Err(Error::NotTaken) } else { Ok(()) }
+        let has_restarted =
+            age.zip(since).is_some_and(|(age, since)| age < self.asked_at.saturating_duration_since(since));
+        if has_restarted {
+            // It may have been told to hold something since: its predecessor did not answer, and it was said again.
+            self.command(&Command::Release).ok();
+            return Err(Error::NotTaken);
+        }
+        Ok(())
     }
 
     pub fn info(&mut self) -> Result<String> {
@@ -368,7 +412,13 @@ impl Board {
             Dialect::Plain => {
                 self.asked_at = Instant::now();
                 self.channel.send(&command.to_string())?;
-                self.channel.receive(limit)?
+                let answer = self.channel.receive(limit)?;
+                // It may have been given a newer firmware since it was asked. The channel does not tell.
+                let is_newer = |answer: &String| Info::parse(answer).is_some_and(|info| info.major() > 0);
+                if *command == Command::Info && answer.as_ref().is_some_and(is_newer) {
+                    self.dialect = None;
+                }
+                answer
             }
             Dialect::Framed => self.exchange_framed(command, patience, limit)?,
         };
@@ -528,6 +578,15 @@ mod tests {
         now: u64,
         starts_in: Duration,
         typed: Arc<Mutex<Vec<u8>>>,
+        /// What happens to the target board before it hears the next line.
+        next: Arc<Mutex<Option<Change>>>,
+        knows_frames: bool,
+    }
+
+    enum Change {
+        Restart,
+        /// A board of before version 1, or one of today.
+        Firmware(&'static str),
     }
 
     impl BadWire {
@@ -548,6 +607,8 @@ mod tests {
                     now: 60_000,
                     starts_in: Duration::ZERO,
                     typed: typed.clone(),
+                    next: Arc::default(),
+                    knows_frames: true,
                 },
                 typed,
             )
@@ -581,6 +642,21 @@ mod tests {
         }
 
         fn send(&mut self, line: &str) -> Result<()> {
+            match self.next.lock().unwrap().take() {
+                Some(Change::Restart) => {
+                    (self.target, self.now) = (Target::new("1.0.0"), 0);
+                    self.target.usb_changed(true);
+                }
+                Some(Change::Firmware(version)) => {
+                    (self.target, self.knows_frames) = (Target::new(version), !version.starts_with('0'));
+                    self.target.usb_changed(true);
+                }
+                None => {}
+            }
+            if !self.knows_frames && line.starts_with('#') {
+                self.answer(UNKNOWN.as_bytes());
+                return Ok(());
+            }
             for byte in line.bytes().chain(*b"\n") {
                 let Some(byte) = self.cross(byte).filter(|_| !std::mem::take(&mut self.deaf)) else { continue };
                 let (target, now) = (&mut self.target, self.now);
@@ -657,17 +733,46 @@ mod tests {
 
     #[test]
     fn a_board_that_started_meanwhile_took_nothing() {
-        let (mut wire, _) = BadWire::new(0, 1);
+        let (mut wire, typed) = BadWire::new(0, 1);
         (wire.now, wire.starts_in) = (0, Duration::from_millis(300));
+        let next = wire.next.clone();
         let mut board = Board::new(Box::new(wire));
         // It has just started, but before it was sent anything.
         board.command(&stroke(4)).unwrap();
         assert_eq!(board.sync(), Ok(()));
-        // It says that it is a few milliseconds old, and the first key was sent earlier than that.
-        board.command(&stroke(5)).unwrap();
-        board.unsynced = Some((4, Instant::now() - Duration::from_secs(2)));
+
+        // Its predecessor was told to hold a key two seconds ago, did not answer, and it was told again.
+        let enter = Command::Keys(KeyboardReport { mods: 0, keys: [0x28, 0, 0, 0, 0, 0] });
+        *next.lock().unwrap() = Some(Change::Restart);
+        board.command(&enter).unwrap();
+        board.unsynced.since = Some(Instant::now() - Duration::from_secs(2));
         assert_eq!(board.sync(), Err(Error::NotTaken));
-        board.command(&stroke(6)).unwrap();
+        // It has let go of it: there is nothing left to do so.
+        let waiting = |board: &mut Board| Info::parse(&board.info().unwrap()).unwrap().waiting.0;
+        assert_eq!((typed.lock().unwrap().last(), waiting(&mut board)), (Some(&0x28), 1));
         assert_eq!(board.sync(), Ok(()));
+        assert_eq!(waiting(&mut board), 0);
+
+        // The key that restarts the target was taken, and its release was lost with the power.
+        board.command(&enter).unwrap();
+        assert_eq!(board.sync(), Ok(()));
+        *next.lock().unwrap() = Some(Change::Restart);
+        board.command(&Command::Keys(KeyboardReport::default())).unwrap();
+        assert!(board.unsynced.since.is_none());
+        assert_eq!(board.sync(), Ok(()));
+    }
+
+    #[test]
+    fn a_board_given_a_newer_firmware_is_spoken_to_in_frames() {
+        let (wire, _) = BadWire::new(0, 1);
+        let next = wire.next.clone();
+        *next.lock().unwrap() = Some(Change::Firmware("0.5.0"));
+        let mut board = Board::new(Box::new(wire));
+        board.command(&stroke(4)).unwrap();
+        assert_eq!(board.dialect, Some(Dialect::Plain));
+        *next.lock().unwrap() = Some(Change::Firmware("1.0.0"));
+        assert!(board.info().unwrap().contains("ver=1.0.0"));
+        board.command(&stroke(5)).unwrap();
+        assert_eq!(board.dialect, Some(Dialect::Framed));
     }
 }

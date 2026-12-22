@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
 #[derive(Default)]
 struct Log {
@@ -19,9 +20,15 @@ macro_rules! say {
     ($($words:tt)*) => { $crate::log::say(&format!($($words)*)) };
 }
 
+/// Since the kernel started.
+pub fn uptime() -> Duration {
+    let text = fs::read_to_string("/proc/uptime").unwrap_or_default();
+    let seconds = text.split(' ').next().and_then(|seconds| seconds.parse().ok());
+    seconds.map_or(Duration::ZERO, |seconds| Duration::try_from_secs_f64(seconds).unwrap_or_default())
+}
+
 pub fn say(line: &str) {
-    let uptime = fs::read_to_string("/proc/uptime").unwrap_or_default();
-    let line = format!("[selector {:>5}s] {line}\n", uptime.split(' ').next().unwrap_or("?"));
+    let line = format!("[selector {:>5.2}s] {line}\n", uptime().as_secs_f64());
     if let Ok(mut console) = fs::OpenOptions::new().write(true).open("/dev/console") {
         console.write_all(line.as_bytes()).ok();
     }

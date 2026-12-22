@@ -60,7 +60,7 @@ enum Command {
         /// The machine the boards are plugged into [default: this one]
         #[arg(long)]
         machine: Option<String>,
-        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(required = true, allow_negative_numbers = true)]
         line: Vec<String>,
     },
     /// Replace the firmware of a board, from a .uf2 file
@@ -351,9 +351,11 @@ mod tests {
         assert_eq!((machine.as_deref(), file), (Some("pi"), Some("a.jpg".into())));
         let (action, ..) = act("mcp-kvm key delete --repeat 60 --interval-seconds 0.5");
         assert!(matches!(action, Action::Key(Key { repeat: 60, screenshot: false, .. })), "{action:?}");
-        let raw = Cli::try_parse_from(["mcp-kvm", "raw", "--machine", "pi", "m", "0", "-5", "3"]).unwrap().command;
-        let Command::Raw { machine, line } = raw else { panic!("not a raw line") };
-        assert_eq!((machine.as_deref(), line.join(" ")), (Some("pi"), "m 0 -5 3".into()));
+        for line in ["mcp-kvm raw --machine pi m 0 -5 3", "mcp-kvm raw m 0 -5 3 --machine pi"] {
+            let raw = Cli::try_parse_from(line.split(' ')).unwrap().command;
+            let Command::Raw { machine, line } = raw else { panic!("not a raw line") };
+            assert_eq!((machine.as_deref(), line.join(" ")), (Some("pi"), "m 0 -5 3".into()));
+        }
         let (action, ..) = act("mcp-kvm layout fr linux");
         assert!(matches!(action, Action::SetKeyboardLayout(SetKeyboardLayout { target_os: Some(_), .. })));
     }

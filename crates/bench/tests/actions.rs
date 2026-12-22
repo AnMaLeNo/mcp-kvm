@@ -352,6 +352,27 @@ fn a_sleeping_display_is_woken() {
 }
 
 #[test]
+fn a_computer_that_loses_the_key_as_it_wakes_is_waited_for() {
+    let mut bench = bench(Computing::default(), Boards { keeps_power: true, ..Boards::default() }, "");
+    bench.desktop.sleep_display();
+    bench.desktop.state().listening = false;
+    std::thread::sleep(Duration::from_millis(300));
+    let desktop = bench.desktop.clone();
+    std::thread::spawn(move || {
+        // It sets its USB devices up anew, then lights its display.
+        std::thread::sleep(Duration::from_millis(700));
+        desktop.state().on = false;
+        std::thread::sleep(Duration::from_millis(100));
+        desktop.state().on = true;
+        std::thread::sleep(Duration::from_millis(1000));
+        desktop.wake_display();
+    });
+    let outcome = bench.perform(Action::Screenshot(Screenshot::default())).unwrap();
+    assert!(outcome.text.contains("Shift was pressed to wake the display"), "{}", outcome.text);
+    assert!(outcome.image.is_some());
+}
+
+#[test]
 fn a_target_that_is_off_is_told_from_a_fault() {
     let mut bench = bench(Computing::default(), Boards::default(), "");
     bench.perform(Action::Status).unwrap();

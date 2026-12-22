@@ -116,6 +116,12 @@ impl Desktop {
         state.show(Duration::ZERO, |view| view.panel = shown);
     }
 
+    pub fn wake_display(&self) {
+        let mut state = self.state();
+        state.asleep = false;
+        state.show(Duration::ZERO, |view| view.asleep = false);
+    }
+
     pub fn sleep_display(&self) {
         let mut state = self.state();
         state.asleep = true;
