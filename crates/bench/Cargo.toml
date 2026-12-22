@@ -1,0 +1,16 @@
+[package]
+name = "kvm-bench"
+description = "mcp-kvm without its hardware: pretend boards, and pretend or virtual computers to operate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kvm-protocol.workspace = true
+mcp-kvm = { path = "../mcp-kvm" }
+libc = "0.2"
+
+[dev-dependencies]
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"

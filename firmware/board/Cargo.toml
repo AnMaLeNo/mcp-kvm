@@ -1,0 +1,31 @@
+[package]
+name = "kvm-board"
+description = "Firmware of the two mcp-kvm boards"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+# Target board alone: adds a serial port to it, for the commands to come through the target itself.
+serial = []
+
+[dependencies]
+kvm-protocol = { path = "../../crates/protocol" }
+
+cortex-m.workspace = true
+cortex-m-rt.workspace = true
+embassy-boot-rp.workspace = true
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
+embassy-futures = "0.1"
+embassy-rp = { workspace = true, features = ["time-driver", "rt", "unstable-pac"] }
+embassy-sync.workspace = true
+embassy-time.workspace = true
+portable-atomic.workspace = true
+# The version that embassy-rp speaks.
+embassy-usb = { version = "0.6", default-features = false }
+embassy-embedded-hal = "0.6"
+embedded-storage = "0.3"
+fixed = "1"
+heapless = "0.9"
+pio = "0.3"
+static_cell = "2"

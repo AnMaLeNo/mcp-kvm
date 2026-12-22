@@ -1,0 +1,7 @@
+[package]
+name = "xtask"
+description = "Builds what cargo alone does not: `cargo xtask firmware`"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false

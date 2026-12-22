@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+# The boards' firmware is another workspace: it is built for the RP2040.
+exclude = ["firmware"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.93"
+repository = "https://github.com/AnMaLeNo/mcp-kvm"
+
+[workspace.dependencies]
+kvm-protocol = { path = "crates/protocol" }
+
+[profile.release]
+strip = true
+
+# Every action looks at pictures of two million pixels: without optimisation, the
+# tests would spend their time there, and miss the moments they wait for.
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"

@@ -1,0 +1,2 @@
+[console_scripts]
+mcp-kvm = mcp_kvm.server:main
