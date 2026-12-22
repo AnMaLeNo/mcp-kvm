@@ -1,0 +1,15 @@
+# Unité systemd utilisateur : la liaison SSH entre le mcp-kvm de cette machine et celui d'une autre.
+# Installation : voir « Plusieurs machines de contrôle » dans le README.
+#   cp deploy/mcp-kvm-tunnel@.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#   systemctl --user enable --now mcp-kvm-tunnel@<machine>      (<machine> : un nom que ssh connaît)
+[Unit]
+Description=mcp-kvm : liaison SSH avec le mcp-kvm de %i
+
+[Service]
+WorkingDirectory=%h/prod/mcp-kvm/repo
+ExecStart=%h/prod/mcp-kvm/repo/deploy/tunnel.sh %i
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

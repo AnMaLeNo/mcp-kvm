@@ -105,6 +105,8 @@ Réglages, par variables d'environnement :
 | `KVM_TARGET_OS` | système de la cible : `windows` (codes Alt pour les caractères absents de la disposition, touches mortes du français), `linux` ou `other` (BIOS, installateur, autre système) | `windows` |
 | `KVM_POINTER` | souris utilisée : `auto`, `absolute` ou `relative` | `auto` |
 | `KVM_LISTEN` | `hôte:port` où le serveur écoute en HTTP, pour plusieurs clients (voir « En service sur une machine Linux ») | vide : un seul client, par l'entrée et la sortie standard |
+| `KVM_PEERS` | autres machines qui portent un KVM : `nom=http://127.0.0.1:8931/mcp`, séparées par des virgules (voir « Plusieurs machines de contrôle ») | aucune |
+| `KVM_NAME` | nom de cette machine-ci, montré aux agents quand `KVM_PEERS` est réglé | son nom d'hôte |
 
 Dans Claude Code :
 
@@ -156,6 +158,28 @@ claude mcp add --scope user --transport http kvm http://127.0.0.1:8930/mcp
 - État et journal : `systemctl --user status mcp-kvm`, `journalctl --user -u mcp-kvm`.
 - Mise à jour : `deploy/update.sh` (récupère, réinstalle, relance). En démarrant, le service relâche les touches et les boutons qu'un arrêt en pleine action aurait laissés enfoncés.
 - Un changement de `data/env` demande `systemctl --user restart mcp-kvm`. Débrancher puis rebrancher la carte pont ou l'adaptateur n'en demande pas : le service les retrouve à l'action suivante.
+
+## Plusieurs machines de contrôle
+
+Chaque machine qui porte un KVM a son propre service. Déclarés l'un à l'autre, ces services se prêtent leur KVM : une session a les mêmes outils où qu'elle tourne, et le service auquel elle est connectée passe l'appel à celui de la bonne machine.
+
+- Chaque outil prend un argument `machine` de plus : le nom de la machine dont on veut le KVM. Sans lui, l'appel va à la seule dont le matériel est branché ; s'il y en a plusieurs, l'outil refuse et les nomme. `status` les liste avec leur état, et chaque résultat commence par le nom de celle qui a servi.
+- `machine` désigne la machine qui porte le KVM, pas l'ordinateur piloté : le serveur ne sait pas où vont les câbles, seul l'écran le montre.
+- La machine se choisit à chaque appel et n'est jamais retenue : le service est partagé entre des sessions qu'il ne distingue pas, et un choix retenu enverrait les frappes de l'une à l'ordinateur choisi par l'autre.
+- Un appel dont la liaison casse en route n'est pas renvoyé : il a pu être exécuté. L'erreur le dit.
+
+Installation, avec le service déjà en place sur deux machines, ici `bureau` et `pi`, dont la première a un accès SSH à la seconde (`ssh pi`) :
+
+```sh
+# Sur bureau, puis sur pi, déclarer l'autre dans data/env et relancer
+echo 'KVM_PEERS=pi=http://127.0.0.1:8931/mcp' >> ~/prod/mcp-kvm/data/env          # sur pi : bureau=http://…
+systemctl --user restart mcp-kvm
+# Sur bureau seulement : la liaison, qui sert dans les deux sens
+cp ~/prod/mcp-kvm/repo/deploy/mcp-kvm-tunnel@.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+systemctl --user enable --now mcp-kvm-tunnel@pi
+```
+
+Le serveur ne demande aucune identification : les services se joignent par ce tunnel SSH et rien n'écoute sur le réseau. Pour une troisième machine, il faut un autre port ([deploy/tunnel.sh](deploy/tunnel.sh) le prend en second argument).
 
 ## Choisir le système de démarrage à distance
 

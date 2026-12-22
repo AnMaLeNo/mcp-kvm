@@ -10,8 +10,10 @@ Two transports share the same interface:
 """
 from __future__ import annotations
 
+import os
 import queue
 import subprocess
+import sys
 import threading
 import time
 
@@ -42,6 +44,10 @@ class Link:
     def _exchange(self, text: str, timeout: float) -> str:
         raise NotImplementedError
 
+    def present(self) -> bool:
+        """False if the board is known not to be plugged in. Sends nothing."""
+        return True
+
     def close(self) -> None:
         pass
 
@@ -57,6 +63,11 @@ class SerialLink(Link):
         self._port_name = port
         self._ser = None
         self._lock = threading.Lock()
+
+    def present(self) -> bool:
+        if self._port_name:
+            return sys.platform == "win32" or os.path.exists(self._port_name)
+        return find_local_port() is not None
 
     def _ready(self):
         """The port, without any late reply left in it, opened if it has to be.
