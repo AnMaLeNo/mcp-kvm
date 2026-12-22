@@ -259,6 +259,12 @@ class Kvm:
 
     # -- state --------------------------------------------------------------
 
+    def missing(self) -> list[str]:
+        """The parts not plugged into this computer. Uses neither, so it can be
+        asked during an action; a part that cannot be looked for counts as plugged in."""
+        parts = {"board": self.link, "capture dongle": self.capture}
+        return [name for name, part in parts.items() if not part.present()]
+
     def status(self) -> dict:
         fields = dict(part.split("=", 1) for part in self.link.command("info").split())
         return {

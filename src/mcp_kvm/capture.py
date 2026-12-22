@@ -40,6 +40,10 @@ class Capture:
     latency: float
     description: str
 
+    def present(self) -> bool:
+        """False if the dongle is known not to be plugged in. Does not open it."""
+        return True
+
     def frame(self, after: float = 0.0, timeout: float = 5.0) -> tuple[Image.Image, float]:
         """A frame that arrived later than `after` (a time.monotonic() value),
         with its arrival time."""
@@ -204,6 +208,14 @@ class FfmpegCapture(Capture):
         self._error: str | None = None
         self._thread: threading.Thread | None = None
         self._last_request = 0.0
+
+    def present(self) -> bool:
+        if not sys.platform.startswith("linux"):
+            return True
+        try:
+            return Path(_v4l2_path(self.device)).exists()
+        except CaptureError:
+            return False
 
     def _run(self) -> None:
         import av
