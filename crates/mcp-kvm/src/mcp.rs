@@ -6,6 +6,7 @@ use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabiliti
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
 
 use crate::actions::{
     Action, Click, Drag, Key, Move, Outcome, RecalibratePointer, Screenshot, Scroll, SetKeyboardLayout, TypeText, Zoom,
@@ -66,8 +67,19 @@ struct On<T> {
 struct Nothing {}
 
 impl Tools {
-    async fn run<T>(&self, Parameters(on): Parameters<On<T>>, action: impl FnOnce(T) -> Action) -> CallToolResult {
-        match self.backend.run(on.machine.as_deref(), action(on.ask)).await {
+    /// `gone` ends when the client leaves, or takes its request back. The operator then learns that nobody waits for
+    /// the outcome, and does what is best for the target.
+    async fn run<T>(
+        &self,
+        Parameters(on): Parameters<On<T>>,
+        gone: CancellationToken,
+        action: impl FnOnce(T) -> Action,
+    ) -> CallToolResult {
+        let outcome = tokio::select! {
+            outcome = self.backend.run(on.machine.as_deref(), action(on.ask)) => outcome,
+            () = gone.cancelled() => Err("the request was cancelled".into()),
+        };
+        match outcome {
             Ok(outcome) => {
                 let image = outcome.image.map(|image| ContentBlock::image(image.base64(), image.mime.clone()));
                 CallToolResult::success([ContentBlock::text(outcome.text)].into_iter().chain(image).collect())
@@ -82,46 +94,46 @@ impl Tools {
     /// Current screen of the target. The points given to the other tools are pixels of this image. An all-black
     /// screen is taken for a display gone to sleep: Shift is pressed, and the screen watched for a few seconds.
     #[tool(annotations(read_only_hint = true))]
-    async fn screenshot(&self, on: Parameters<On<Screenshot>>) -> CallToolResult {
-        self.run(on, Action::Screenshot).await
+    async fn screenshot(&self, on: Parameters<On<Screenshot>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::Screenshot).await
     }
 
     /// A region of the screen at the full resolution of the capture, enlarged if it is small: to read small text.
     #[tool(annotations(read_only_hint = true))]
-    async fn zoom(&self, on: Parameters<On<Zoom>>) -> CallToolResult {
-        self.run(on, Action::Zoom).await
+    async fn zoom(&self, on: Parameters<On<Zoom>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::Zoom).await
     }
 
     /// Click at a point.
     #[tool]
-    async fn click(&self, on: Parameters<On<Click>>) -> CallToolResult {
-        self.run(on, Action::Click).await
+    async fn click(&self, on: Parameters<On<Click>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::Click).await
     }
 
     /// Move the pointer to a point without clicking, e.g. to reveal a tooltip or a hover menu.
     #[tool]
-    async fn r#move(&self, on: Parameters<On<Move>>) -> CallToolResult {
-        self.run(on, Action::Move).await
+    async fn r#move(&self, on: Parameters<On<Move>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::Move).await
     }
 
     /// Press at one point, move to another, release.
     #[tool]
-    async fn drag(&self, on: Parameters<On<Drag>>) -> CallToolResult {
-        self.run(on, Action::Drag).await
+    async fn drag(&self, on: Parameters<On<Drag>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::Drag).await
     }
 
     /// Turn the wheel with the pointer at a point.
     #[tool]
-    async fn scroll(&self, on: Parameters<On<Scroll>>) -> CallToolResult {
-        self.run(on, Action::Scroll).await
+    async fn scroll(&self, on: Parameters<On<Scroll>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::Scroll).await
     }
 
     /// Type text where the keyboard focus is. A newline presses Enter, a tab presses Tab. If what appears on the
     /// screen differs from the text (letters swapped, wrong symbols), the target reads another layout: see
     /// `set_keyboard_layout`.
     #[tool]
-    async fn type_text(&self, on: Parameters<On<TypeText>>) -> CallToolResult {
-        self.run(on, Action::TypeText).await
+    async fn type_text(&self, on: Parameters<On<TypeText>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::TypeText).await
     }
 
     /// Press a key or a combination. Names: enter, esc, tab, space, backspace, delete, insert, home, end, pageup,
@@ -129,32 +141,32 @@ impl Tools {
     /// shift, alt (option), altgr, win (cmd). A character stands for its key: "ctrl+c", "alt+1", "+". To enter a
     /// firmware setup, tap its key while the target restarts: keys "delete", repeat 60, interval_seconds 0.5.
     #[tool]
-    async fn key(&self, on: Parameters<On<Key>>) -> CallToolResult {
-        self.run(on, Action::Key).await
+    async fn key(&self, on: Parameters<On<Key>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::Key).await
     }
 
     /// State of the KVM: whether the target takes input, its Caps Lock and Num Lock, which mouse it accepts, the
     /// keyboard layout and target system that `type_text` and `key` type for, and the machines that carry a KVM
     /// when there are several.
     #[tool(annotations(read_only_hint = true))]
-    async fn status(&self, on: Parameters<On<Nothing>>) -> CallToolResult {
-        self.run(on, |_| Action::Status).await
+    async fn status(&self, on: Parameters<On<Nothing>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, |_| Action::Status).await
     }
 
     /// Say which keyboard layout the target reads keys with, and which system it runs. Windows also gets characters
     /// that the layout lacks, as Alt codes; "fr" is not the same keyboard on a Mac and on a PC. It applies to
     /// `type_text` and `key`, for every agent: there is one target. Use it when typed text comes out wrong.
     #[tool(annotations(idempotent_hint = true, destructive_hint = false))]
-    async fn set_keyboard_layout(&self, on: Parameters<On<SetKeyboardLayout>>) -> CallToolResult {
-        self.run(on, Action::SetKeyboardLayout).await
+    async fn set_keyboard_layout(&self, on: Parameters<On<SetKeyboardLayout>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::SetKeyboardLayout).await
     }
 
     /// Find out again which mouse the target accepts and how far it moves the cursor. Use it when clicks land beside
     /// the point, or after the screen changed kind without a restart; a restart is noticed by itself. The cursor
     /// moves about for a few seconds, nothing is clicked.
     #[tool(annotations(destructive_hint = false))]
-    async fn recalibrate_pointer(&self, on: Parameters<On<RecalibratePointer>>) -> CallToolResult {
-        self.run(on, Action::RecalibratePointer).await
+    async fn recalibrate_pointer(&self, on: Parameters<On<RecalibratePointer>>, gone: CancellationToken) -> CallToolResult {
+        self.run(on, gone, Action::RecalibratePointer).await
     }
 }
 

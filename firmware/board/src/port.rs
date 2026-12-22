@@ -41,12 +41,13 @@ impl Port {
     /// Waits for something to happen. Giving up in the middle loses nothing.
     pub async fn next(&mut self, packet: &mut [u8; 64]) -> Event {
         loop {
-            let settled = async {
-                self.settings.control_changed().await;
+            let received = async {
+                // Until the computer has set the port up, reading gives nothing, at once and for ever.
+                self.from_computer.wait_connection().await;
+                self.from_computer.read_packet(packet).await
             };
-            match select3(self.from_computer.read_packet(packet), settled, Timer::after_secs(1)).await {
+            match select3(received, self.settings.control_changed(), Timer::after_secs(1)).await {
                 Either3::First(Ok(length)) => return Event::Received(length),
-                // The computer has not set the port up.
                 Either3::First(Err(_)) => Timer::after_millis(5).await,
                 Either3::Second(()) if self.from_computer.line_coding().data_rate() == 1200 => {
                     return Event::AskedForLoader;
@@ -78,8 +79,8 @@ pub async fn run_sender(mut sender: PortSender) -> ! {
     let mut packet = [0; 63];
     loop {
         let length = sender.1.read(&mut packet).await;
-        if sender.0.write_packet(&packet[..length]).await.is_err() {
-            sender.0.wait_connection().await;
-        }
+        sender.0.wait_connection().await;
+        // An error means that the port has just been unplugged: nobody is left to read this.
+        sender.0.write_packet(&packet[..length]).await.ok();
     }
 }

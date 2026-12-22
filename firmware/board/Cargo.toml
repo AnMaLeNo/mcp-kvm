@@ -22,7 +22,12 @@ embassy-sync.workspace = true
 embassy-time.workspace = true
 portable-atomic.workspace = true
 # The version that embassy-rp speaks.
-embassy-usb = { version = "0.6", default-features = false }
+embassy-usb = { version = "0.6", default-features = false, features = [
+    # Keyboard, mouse, pointer, and the two halves of the serial port of a board used alone.
+    "max-interface-count-5",
+    # One per class, and that of the target itself.
+    "max-handler-count-5",
+] }
 embassy-embedded-hal = "0.6"
 embedded-storage = "0.3"
 fixed = "1"

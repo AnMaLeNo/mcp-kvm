@@ -97,10 +97,13 @@ impl Button {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
 #[command(allow_negative_numbers = true)]
 pub struct Click {
+    /// Pixels from the left of the screenshot
     #[serde(deserialize_with = "pixels")]
     pub x: i32,
+    /// Pixels from its top
     #[serde(deserialize_with = "pixels")]
     pub y: i32,
+    /// Button of the mouse
     #[serde(default)]
     #[arg(long, value_enum, default_value_t)]
     pub button: Button,
@@ -121,8 +124,10 @@ pub struct Click {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
 #[command(allow_negative_numbers = true)]
 pub struct Move {
+    /// Pixels from the left of the screenshot
     #[serde(deserialize_with = "pixels")]
     pub x: i32,
+    /// Pixels from its top
     #[serde(deserialize_with = "pixels")]
     pub y: i32,
     /// Return the screen once it has settled
@@ -134,14 +139,19 @@ pub struct Move {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
 #[command(allow_negative_numbers = true)]
 pub struct Drag {
+    /// Where to press: pixels from the left of the screenshot
     #[serde(deserialize_with = "pixels")]
     pub from_x: i32,
+    /// Where to press: pixels from its top
     #[serde(deserialize_with = "pixels")]
     pub from_y: i32,
+    /// Where to release: pixels from the left
     #[serde(deserialize_with = "pixels")]
     pub to_x: i32,
+    /// Where to release: pixels from the top
     #[serde(deserialize_with = "pixels")]
     pub to_y: i32,
+    /// Button of the mouse
     #[serde(default)]
     #[arg(long, value_enum, default_value_t)]
     pub button: Button,
@@ -175,10 +185,13 @@ impl Direction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
 #[command(allow_negative_numbers = true)]
 pub struct Scroll {
+    /// Pixels from the left of the screenshot
     #[serde(deserialize_with = "pixels")]
     pub x: i32,
+    /// Pixels from its top
     #[serde(deserialize_with = "pixels")]
     pub y: i32,
+    /// Which way to look: "down" shows what is further down
     pub direction: Direction,
     /// Wheel notches, 1 to 100
     #[serde(default = "three")]
@@ -192,6 +205,7 @@ pub struct Scroll {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
 pub struct TypeText {
+    /// The text, as it should appear
     pub text: String,
     /// Return the screen once it has settled
     #[serde(default = "yes")]

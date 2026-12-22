@@ -1044,7 +1044,9 @@ dependencies = [
  "kvm-protocol",
  "libc",
  "mcp-kvm",
+ "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

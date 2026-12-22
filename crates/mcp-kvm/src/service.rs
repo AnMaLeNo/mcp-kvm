@@ -43,7 +43,9 @@ pub async fn listen(address: SocketAddr) -> Result<TcpListener, String> {
 impl Service {
     /// Serves until `stop` ends, then lets go of the target.
     pub async fn run(self, stop: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
+        // Ends the conversations with other machines too, however this one ends.
         let stopping = CancellationToken::new();
+        let _end = stopping.clone().drop_guard();
         let tools = Tools { backend: Backend::Here(self.machines.clone()) };
         // Requests stand alone: a restart of the service breaks no client.
         let config = StreamableHttpServerConfig::default()
@@ -52,28 +54,31 @@ impl Service {
         let mcp = StreamableHttpService::new(move || Ok(tools.clone()), Arc::new(NeverSessionManager::default()), config);
         let app = Router::new()
             .route_service("/mcp", mcp)
-            .route(LINK_PATH, get(link).with_state(self.machines.clone()))
+            .route(LINK_PATH, get(link).with_state((self.machines.clone(), stopping.clone())))
             .layer(middleware::from_fn(local_programs_only));
         for destination in self.peers {
-            tokio::spawn(self.machines.clone().keep_linked(destination));
+            tokio::spawn(stopping.clone().run_until_cancelled_owned(self.machines.clone().keep_linked(destination)));
         }
+        let left = CancellationToken::new();
         let ended = {
-            let (stopping, operator) = (stopping.clone(), self.operator.clone());
+            let (left, operator) = (left.clone(), self.operator.clone());
             async move {
                 stop.await;
-                // The action under way is cut short, and its client told.
                 operator.leave().await;
-                stopping.cancel();
+                left.cancel();
             }
         };
         let server = axum::serve(self.listener, app).with_graceful_shutdown(ended).into_future();
-        let too_long = async {
-            stopping.cancelled().await;
-            tokio::time::sleep(Duration::from_secs(3)).await;
+        let hurry = async {
+            left.cancelled().await;
+            // Time to tell the client whose action was cut short. What is left after that has no end of its own.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            stopping.cancel();
+            tokio::time::sleep(Duration::from_secs(2)).await;
         };
         tokio::select! {
             result = server => result,
-            () = too_long => Ok(()),
+            () = hurry => Ok(()),
         }
     }
 }
@@ -95,16 +100,19 @@ fn is_from_a_web_page(headers: &HeaderMap) -> bool {
 }
 
 /// Another mcp-kvm asks for a conversation: see [`crate::peer`].
-async fn link(State(machines): State<Arc<Machines>>, mut request: Request) -> Response {
+async fn link(
+    State((machines, stopping)): State<(Arc<Machines>, CancellationToken)>,
+    mut request: Request,
+) -> Response {
     if request.headers().get(UPGRADE).is_none_or(|protocol| protocol != LINK_PROTOCOL) {
         return (StatusCode::UPGRADE_REQUIRED, [(UPGRADE, LINK_PROTOCOL)]).into_response();
     }
     let upgrade = hyper::upgrade::on(&mut request);
-    tokio::spawn(async move {
+    tokio::spawn(stopping.run_until_cancelled_owned(async move {
         if let Ok(stream) = upgrade.await {
             machines.converse(TokioIo::new(stream)).await;
         }
-    });
+    }));
     (StatusCode::SWITCHING_PROTOCOLS, [(CONNECTION, "upgrade"), (UPGRADE, LINK_PROTOCOL)]).into_response()
 }
 
