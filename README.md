@@ -70,7 +70,7 @@ Sans le module de capture natif, le serveur se rabat sur ffmpeg, limité sur mac
 python3 -m venv .venv
 .venv/bin/pip install -e .
 sudo cp tools/linux/99-mcp-kvm-capture.rules /etc/udev/rules.d/
-sudo udevadm control --reload && sudo udevadm trigger --action=add --subsystem-match=usb
+sudo udevadm control --reload && sudo udevadm trigger --settle --action=bind --subsystem-match=usb
 ```
 
 Il n'y a pas de module natif à compiler : la capture passe par ffmpeg et v4l2, dans le mode compressé de l'adaptateur (30 images/s). L'utilisateur doit appartenir aux groupes `video` et `dialout`.

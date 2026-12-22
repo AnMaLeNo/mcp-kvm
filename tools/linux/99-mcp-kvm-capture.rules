@@ -4,6 +4,11 @@
 # presenting a screen on its HDMI input: the target sees its display unplugged
 # whenever nobody is capturing, and shows nothing at power-on.
 #
+# The video driver turns this suspension on each time it attaches to the
+# dongle, so the rule runs after that (the "bind" event of the dongle's video
+# interface) and writes to the dongle itself, one level up. A rule on the
+# dongle's own "add" event runs before the driver at host start-up and is undone.
+#
 # Install: sudo cp 99-mcp-kvm-capture.rules /etc/udev/rules.d/
-#          sudo udevadm control --reload && sudo udevadm trigger --action=add --subsystem-match=usb
-ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="534d", ATTR{idProduct}=="2109", TEST=="power/control", ATTR{power/control}="on"
+#          sudo udevadm control --reload && sudo udevadm trigger --settle --action=bind --subsystem-match=usb
+ACTION=="bind", SUBSYSTEM=="usb", DRIVER=="uvcvideo", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", RUN+="/bin/sh -c 'echo on > /sys%p/../power/control'"
