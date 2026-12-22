@@ -10,9 +10,10 @@ publish = false
 kvm-protocol.workspace = true
 mcp-kvm = { path = "../mcp-kvm" }
 libc = "0.2"
+serde_json = "1"
 
 [dev-dependencies]
 clap = { version = "4", features = ["derive"] }
-serde_json = "1"
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }

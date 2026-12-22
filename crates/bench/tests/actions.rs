@@ -28,6 +28,9 @@ struct Bench {
 }
 
 fn bench(computing: Computing, boards: Boards, options: &str) -> Bench {
+    // RUST_LOG=debug tells how the cursor is searched for.
+    let filter = tracing_subscriber::EnvFilter::from_default_env();
+    tracing_subscriber::fmt().with_env_filter(filter).with_test_writer().try_init().ok();
     let desktop = Desktop::new(computing);
     let boards = boards.plug(desktop.clone());
     let size = format!("--capture-size={WIDTH}x{HEIGHT}");
@@ -422,4 +425,16 @@ fn a_board_unplugged_is_found_again() {
     assert!(link.is_present());
     type_a(&mut board).unwrap();
     assert_eq!(desktop.state().keys.iter().filter(|k| k.keys[0] == 4).count(), 2, "nothing is typed twice");
+}
+
+#[test]
+fn a_blinking_text_mark_is_not_taken_for_the_cursor() {
+    let screen = Computing { lively: true, mouse: Mouse::Firmware { x: 1.25, y: 0.94 }, ..Computing::default() };
+    let mut bench = bench(screen, Boards::default(), "");
+    for (x, y) in [(560, 420), (300, 560), (700, 300)] {
+        let outcome = bench.click(x, y).unwrap();
+        assert!(outcome.text.contains("relative mouse, 1.2"), "{}", outcome.text);
+        let at = bench.desktop.state().clicks.pop().unwrap().at;
+        assert!((at.0 - x).abs() <= 3 && (at.1 - y).abs() <= 3, "{at:?} for {:?}", (x, y));
+    }
 }

@@ -339,7 +339,13 @@ impl Kvm {
         self.pointer.press(hands, 0)?;
         hands.sync()?;
         let (from, to) = ((ask.from_x, ask.from_y), (ask.to_x, ask.to_y));
-        Ok(format!("Dragged from {from:?} to {to:?}.{}", self.mouse_used()))
+        // The cursor cannot be searched for while a button is held: moving it would drag something about.
+        let doubt = if self.pointer.is_uneven() {
+            " This target makes the mouse go faster or slower with speed: the end of the drag may be off, check it."
+        } else {
+            ""
+        };
+        Ok(format!("Dragged from {from:?} to {to:?}.{}{doubt}", self.mouse_used()))
     }
 
     fn scroll(&mut self, ask: &Scroll) -> Result<String> {

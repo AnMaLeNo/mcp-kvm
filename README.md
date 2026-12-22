@@ -164,7 +164,7 @@ Du matériel et des cibles :
 - Un répartiteur HDMI a cessé de transmettre l'image après un redémarrage de la cible, jusqu'à être retiré : ne pas compter dessus sans personne à côté.
 - Sous Windows, une nouvelle combinaison d'écrans démarre en mode « étendu » : la capture montre un second bureau vide et le pointeur ne tombe pas où il faut. Passer en mode « dupliquer » (`Win+P`).
 - GRUB prend les frappes lentement (3 à 7 par seconde) et redessine son écran avec plusieurs secondes de retard. Arrêter son compte à rebours par une touche, sans attendre de le voir.
-- La molette n'existe pas avec la souris relative : utiliser les flèches et Page précédente/suivante.
+- La molette n'existe pas avec la souris relative : utiliser les flèches et Page précédente/suivante. Là où le système accélère cette souris (un BIOS ne le fait pas), un clic tombe juste mais un glisser peut s'arrêter à côté ; l'outil le dit.
 - Une carte dont la puce RP2040 est une des toutes premières (révisions B0 et B1) peut ne pas être reconnue derrière un hub USB chargé : le firmware ne contourne pas ce défaut (RP2040-E5).
 
 Du projet :
@@ -183,17 +183,18 @@ boot-selector/    le sélecteur de démarrage
 xtask/            ce que cargo ne fabrique pas seul : `cargo xtask firmware`, `cargo xtask selector`
 ```
 
-`cargo test --workspace` suffit : les fausses cartes exécutent la logique des vrais firmwares, et le faux ordinateur a un curseur qui suit la souris comme le font un système, un BIOS ou une souris accélérée. Le fil peut y être bruité, la cible éteinte, la carte débranchée. Le protocole est décrit dans [docs/protocol.md](docs/protocol.md).
+`cargo test --workspace` suffit : les fausses cartes exécutent la logique des vrais firmwares, et le faux ordinateur a un curseur qui suit la souris comme le font un système, un BIOS ou une souris accélérée. Le fil peut y être bruité, la cible éteinte, la carte débranchée. Pour essayer sur un vrai système sans matériel, `cargo run -p kvm-bench --example vm` prend une machine virtuelle QEMU pour cible. Le protocole est décrit dans [docs/protocol.md](docs/protocol.md).
 
 ### État des essais
 
 | Partie | Vérifiée comment |
 |---|---|
-| Serveur, service, liaison entre machines | sur le banc d'essai |
+| Serveur et service | sur le banc d'essai, et aux commandes de l'installateur français de Windows 11 dans une machine virtuelle : les deux souris, la molette, le glisser, une console en AZERTY |
+| Liaison entre machines | sur le banc d'essai, et par SSH entre un PC et un Raspberry Pi, avec des cartes émulées |
 | Tables de clavier | comparées caractère par caractère à Unicode CLDR (Windows, Mac) et à libxkbcommon (Linux) |
 | Firmwares et leur mise à jour | dans un émulateur de RP2040, deux puces reliées par leur fil, seules et mêlées aux anciens firmwares |
 | Sélecteur de démarrage | dans une machine virtuelle avec Secure Boot, en filaire et en Wi-Fi |
-| Capture sur Linux | sur un vrai adaptateur |
+| Matériel | port série des vraies cartes (avec leurs anciens firmwares) et capture d'un vrai adaptateur, en lecture seule, sur un Raspberry Pi |
 | Capture sur macOS | compilée, pas encore essayée sur un Mac |
 
 La version d'avant (Python et C), dont celle-ci reprend le protocole et la façon de trouver le curseur, a piloté Windows 10 et 11, Ubuntu, Debian, GRUB et un BIOS MSI.

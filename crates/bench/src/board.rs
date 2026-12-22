@@ -34,6 +34,10 @@ pub trait Computer: Send {
     fn key_time(&self) -> Duration {
         Duration::ZERO
     }
+    /// The same for a report of the relative mouse.
+    fn mouse_time(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -83,7 +87,7 @@ impl Boards {
         let mut target = Target::new(version, Trust::Confirmed);
         let mut bridge = Bridge::new("1.0.0", Trust::Confirmed);
         let (mut from_server, mut from_wire) = (LineReader::new(), LineReader::new());
-        let mut key_ready = Instant::now();
+        let (mut key_ready, mut mouse_ready) = (Instant::now(), Instant::now());
         while !unplugged.load(Ordering::Relaxed) {
             let now = start.elapsed().as_millis() as u64 + 1;
             let mut received = [0; 1024];
@@ -137,9 +141,12 @@ impl Boards {
                     computer.pointer(report);
                     target.pointer_taken(now);
                 }
-                if let Some(report) = target.next_mouse() {
+                if Instant::now() >= mouse_ready
+                    && let Some(report) = target.next_mouse()
+                {
                     computer.mouse(report);
                     target.mouse_taken(now);
+                    mouse_ready = Instant::now() + computer.mouse_time();
                 }
             }
             if let Some(answer) = target.tick(now).filter(|_| computer.is_on()) {

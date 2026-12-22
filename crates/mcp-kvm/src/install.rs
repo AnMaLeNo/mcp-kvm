@@ -55,11 +55,10 @@ pub fn update() -> Result<()> {
     let git = if output(Command::new("git-as-app").arg("--version")).is_ok() { "git-as-app" } else { "git" };
     run(Command::new(git).current_dir(&repository).args(["pull", "--ff-only"]))?;
     run(Command::new(cargo()).current_dir(&repository).args(["build", "--release", "--locked", "-p", "mcp-kvm"]))?;
-    // By the new program, whose unit may differ.
-    write_unit(&repository, &settings)?;
-    systemctl(&["restart", NAME])?;
-    println!("mcp-kvm: {before} -> {}, started", version()?);
-    Ok(())
+    println!("version:  {before} -> {}", version()?);
+    // By the new program, whose unit may differ from that of this one.
+    let program = repository.join("target/release/mcp-kvm");
+    run(Command::new(program).arg("install").arg("--settings").arg(settings))
 }
 
 /// The clone this program was built in: it is in `target/release` there.

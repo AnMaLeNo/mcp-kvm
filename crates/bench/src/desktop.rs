@@ -302,11 +302,14 @@ fn draw(view: View, lively: Option<u32>) -> Rgb {
         fill(400..900, 200..500, [30, 140, 60]);
     }
     if let Some(count) = lively {
-        // A clock, and a small thing that never stops turning.
+        // A clock, a small thing that never stops turning, and the mark that blinks where text would go.
         let digit = (count / 10 % 10) as i32;
         fill(1200..1210 + digit * 5, 10..24, [255, 255, 255]);
         let turn = (count % 8) as i32;
         fill(1000 + turn * 3..1008 + turn * 3, 560..568, [20, 20, 200]);
+        if count / 33 % 2 == 0 {
+            fill(520..529, 400..403, [0, 0, 0]);
+        }
     }
     if let Some((left, top)) = view.cursor {
         for y in 0..20 {

@@ -13,6 +13,7 @@
 //! place is known without any idea of what a cursor looks like. The same trick
 //! measures how far one count of the relative mouse goes, and removes the error
 //! that remains before a click.
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use clap::ValueEnum;
@@ -29,7 +30,10 @@ const NUDGE: i32 = 12;
 const PATIENCE: Duration = Duration::from_millis(550);
 /// The largest box a cursor and its test move can cover. Anything bigger is the
 /// screen reacting to the cursor, as a button that lights up under it.
-const CURSOR_BOX: f64 = 70.0;
+const LARGEST: f64 = 70.0;
+/// The smallest one, in width and in height. Anything smaller is the mark that
+/// blinks where text goes, which happened to blink at that moment.
+const SMALLEST: f64 = 8.0;
 /// Moves of 127 counts up and left that take the cursor past the edge of any screen.
 const HOME_MOVES: usize = 40;
 /// Firmware setup adds up the moves it receives within one of its own ticks
@@ -200,6 +204,12 @@ impl Pointer {
         text
     }
 
+    /// Whether the last trip from the corner had to be corrected: distances then depend on speed, and a drag, which
+    /// cannot be checked, may end beside its point.
+    pub fn is_uneven(&self) -> bool {
+        self.corrections > 0
+    }
+
     // -- choosing --------------------------------------------------------------
 
     fn choose(&mut self, hands: &mut Hands, x: i32, y: i32) -> Result<Mouse> {
@@ -238,9 +248,10 @@ impl Pointer {
         // enough; a system that accelerates the mouse needs a few corrections.
         let mut error = None;
         for _ in 0..=MAX_CORRECTIONS {
-            let Some((at_x, at_y)) = locate(hands, &scale)? else { break };
+            let Some((at_x, at_y)) = locate(hands, &scale, (x, y))? else { break };
             let (dx, dy) = (x - at_x, y - at_y);
             let distance = dx.abs().max(dy.abs());
+            tracing::debug!("cursor seen at ({at_x:.0}, {at_y:.0}), wanted at ({x}, {y})");
             error = Some(distance);
             if distance <= ARRIVED {
                 break;
@@ -300,37 +311,89 @@ fn absolute_works(hands: &mut Hands, x: i32, y: i32) -> Result<bool> {
     let nudge = if x + NUDGE < hands.screen.0 { NUDGE } else { -NUDGE };
     absolute(hands, 0, x, y)?;
     hands.sync()?;
-    let found = find_cursor(hands, |hands, there| absolute(hands, 0, if there { x + nudge } else { x }, y))?;
-    Ok(found.is_some_and(|(left, top)| (left - f64::from(x)).abs() < 30.0 && (top - f64::from(y)).abs() < 30.0))
+    let near = (f64::from(x), f64::from(y));
+    let seen = nudged(hands, |hands, there| absolute(hands, 0, if there { x + nudge } else { x }, y))?;
+    Ok(closest(&seen, near).is_some_and(|(left, top)| (left - near.0).abs() < 30.0 && (top - near.1).abs() < 30.0))
 }
 
 /// Measures the pixels per count of the relative mouse. None if no cursor follows it.
 fn measure_relative(hands: &mut Hands) -> Result<Option<Scale>> {
-    // From the corner, stop at a few places and note where the cursor is seen.
+    // From the corner, stop at a few places and note where the cursor may be.
     const STOPS: [(i32, i32); 4] = [(150, 150), (330, 250), (520, 330), (700, 420)];
-    let mut seen: Vec<((f64, f64), (f64, f64))> = Vec::new();
+    let mut stops: Vec<Stop> = Vec::new();
     let mut at = (0, 0);
     home(hands)?;
     for (i, stop) in STOPS.into_iter().enumerate() {
         relative(hands, 0, stop.0 - at.0, stop.1 - at.1)?;
         hands.sync()?;
         at = stop;
-        if let Some(place) = locate(hands, &Scale::UNKNOWN)? {
-            seen.push(((f64::from(stop.0), f64::from(stop.1)), place));
-        } else if i == 1 && seen.is_empty() {
+        let mut seen = Vec::new();
+        for nudge in [NUDGE, NUDGE, -NUDGE] {
+            let push = |hands: &mut Hands, there| relative(hands, 0, if there { nudge } else { -nudge }, 0);
+            seen = nudged(hands, push)?;
+            if !seen.is_empty() {
+                break;
+            }
+        }
+        tracing::debug!("{stop:?} counts from the corner: {seen:.0?}");
+        if !seen.is_empty() {
+            let places = seen.iter().map(|cursor| (cursor.left, cursor.top)).collect();
+            stops.push(Stop { counts: (f64::from(stop.0), f64::from(stop.1)), places });
+        } else if i == 1 && stops.is_empty() {
             return Ok(None);
         }
     }
-    // The median over every pair of sightings, so that a bad one cannot bend the result.
-    let pairs = || seen.iter().enumerate().flat_map(|(i, a)| seen[i + 1..].iter().map(move |b| (a, b)));
-    let Some(x) = median(pairs().map(|(a, b)| (b.1.0 - a.1.0) / (b.0.0 - a.0.0))) else { return Ok(None) };
-    let Some(y) = median(pairs().map(|(a, b)| (b.1.1 - a.1.1) / (b.0.1 - a.0.1))) else { return Ok(None) };
-    if x < 0.05 || y < 0.05 {
-        return Ok(None);
+    let scale = fit(&stops);
+    tracing::debug!("{scale:?}");
+    Ok(scale)
+}
+
+/// A stop of the relative mouse: the counts from the corner, and the places where something moved with it.
+struct Stop {
+    counts: (f64, f64),
+    places: Vec<(f64, f64)>,
+}
+
+/// The scale that agrees with the most stops. What else moves on the screen, such as a clock, does not follow it.
+fn fit(stops: &[Stop]) -> Option<Scale> {
+    /// How far from where it should be the cursor may be seen: a system may accelerate the mouse.
+    const CLOSE: f64 = 40.0;
+    let mut best: Option<(usize, f64, Vec<((f64, f64), (f64, f64))>)> = None;
+    for (i, a) in stops.iter().enumerate() {
+        for b in &stops[i + 1..] {
+            for (from, to) in a.places.iter().flat_map(|from| b.places.iter().map(move |to| (from, to))) {
+                let x = (to.0 - from.0) / (b.counts.0 - a.counts.0);
+                let y = (to.1 - from.1) / (b.counts.1 - a.counts.1);
+                if !(0.05..10.0).contains(&x) || !(0.05..10.0).contains(&y) {
+                    continue;
+                }
+                let origin = (from.0 - x * a.counts.0, from.1 - y * a.counts.1);
+                // At each stop, the sighting closest to where this scale would have it.
+                let sightings = stops.iter().filter_map(|stop| {
+                    let due = (origin.0 + x * stop.counts.0, origin.1 + y * stop.counts.1);
+                    let distances = stop.places.iter().map(|place| ((place.0 - due.0).hypot(place.1 - due.1), *place));
+                    let (distance, place) = distances.min_by(|a, b| a.0.total_cmp(&b.0))?;
+                    (distance <= CLOSE).then_some((distance, stop.counts, place))
+                });
+                let sightings: Vec<_> = sightings.collect();
+                let error: f64 = sightings.iter().map(|(distance, ..)| distance).sum();
+                if best.as_ref().is_none_or(|(count, least, _)| {
+                    sightings.len() > *count || (sightings.len() == *count && error < *least)
+                }) {
+                    let seen = sightings.iter().map(|(_, counts, place)| (*counts, *place)).collect();
+                    best = Some((sightings.len(), error, seen));
+                }
+            }
+        }
     }
-    let origin_x = median(seen.iter().map(|(counts, place)| place.0 - x * counts.0)).unwrap_or(0.0);
-    let origin_y = median(seen.iter().map(|(counts, place)| place.1 - y * counts.1)).unwrap_or(0.0);
-    Ok(Some(Scale { x, y, origin_x, origin_y }))
+    let (_, _, seen) = best?;
+    // The median over every pair of sightings, so that an imprecise one does not bend the result.
+    let pairs = || seen.iter().enumerate().flat_map(|(i, a)| seen[i + 1..].iter().map(move |b| (a, b)));
+    let x = median(pairs().map(|(a, b)| (b.1.0 - a.1.0) / (b.0.0 - a.0.0)))?;
+    let y = median(pairs().map(|(a, b)| (b.1.1 - a.1.1) / (b.0.1 - a.0.1)))?;
+    let origin_x = median(seen.iter().map(|(counts, place)| place.0 - x * counts.0))?;
+    let origin_y = median(seen.iter().map(|(counts, place)| place.1 - y * counts.1))?;
+    Some(Scale { x, y, origin_x, origin_y })
 }
 
 fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
@@ -340,13 +403,14 @@ fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     Some((low + high) / 2.0)
 }
 
-/// Where the tip of the cursor is, or None if it cannot be seen.
-fn locate(hands: &mut Hands, scale: &Scale) -> Result<Option<(f64, f64)>> {
+/// Where the tip of the cursor is, or None if it cannot be seen: of all that moved, what is closest to where it
+/// should be.
+fn locate(hands: &mut Hands, scale: &Scale, near: (f64, f64)) -> Result<Option<(f64, f64)>> {
     // Something else changing on the screen at that moment can hide the cursor: a
     // second look usually finds it. Against the right edge it can only move left.
     for nudge in [NUDGE, NUDGE, -NUDGE] {
-        let found = find_cursor(hands, |hands, there| relative(hands, 0, if there { nudge } else { -nudge }, 0))?;
-        if let Some((left, top)) = found {
+        let push = |hands: &mut Hands, there| relative(hands, 0, if there { nudge } else { -nudge }, 0);
+        if let Some((left, top)) = closest(&nudged(hands, push)?, near) {
             let left = if nudge < 0 { left + f64::from(NUDGE) * scale.x } else { left };
             return Ok(Some((left, top)));
         }
@@ -354,10 +418,15 @@ fn locate(hands: &mut Hands, scale: &Scale) -> Result<Option<(f64, f64)>> {
     Ok(None)
 }
 
-/// Moves the cursor away and back, and gives the top-left corner, in screenshot
-/// pixels, of what changed and then changed back. A clock on the screen changes
-/// once and stays changed.
-fn find_cursor(hands: &mut Hands, mut nudge: impl FnMut(&mut Hands, bool) -> Result<()>) -> Result<Option<(f64, f64)>> {
+fn closest(seen: &[Seen], (x, y): (f64, f64)) -> Option<(f64, f64)> {
+    let distance = |cursor: &Seen| (cursor.left - x).hypot(cursor.top - y);
+    let closest = seen.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    Some((closest.left, closest.top))
+}
+
+/// Moves the cursor away and back, and gives all that changed and then changed back: the cursor, and maybe something
+/// else. A clock on the screen usually changes once and stays changed.
+fn nudged(hands: &mut Hands, mut nudge: impl FnMut(&mut Hands, bool) -> Result<()>) -> Result<Vec<Seen>> {
     let before = hands.look()?;
     nudge(hands, true)?;
     hands.sync()?;
@@ -367,10 +436,10 @@ fn find_cursor(hands: &mut Hands, mut nudge: impl FnMut(&mut Hands, bool) -> Res
     nudge(hands, false)?;
     hands.sync()?;
     if !changed {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let (back, _) = hands.watch(PATIENCE, |now| count_changed(&before, now) == 0)?;
-    Ok(cursor_corner(&before, &moved, &back, hands.screen))
+    Ok(cursors(&before, &moved, &back, hands.screen))
 }
 
 /// Pixels that must change for it to be a cursor.
@@ -383,35 +452,51 @@ fn count_changed(a: &Gray, b: &Gray) -> usize {
     a.pixels.iter().zip(&b.pixels).filter(|(a, b)| a.abs_diff(**b) > CHANGED).count()
 }
 
-fn cursor_corner(before: &Gray, moved: &Gray, back: &Gray, screen: (i32, i32)) -> Option<(f64, f64)> {
-    let mut places: Vec<(usize, usize)> = Vec::new();
+/// Something on the screen that moved with the mouse, and back with it.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    left: f64,
+    top: f64,
+}
+
+/// All that may be the cursor: what changed and then changed back, in one piece, of the size of a cursor.
+fn cursors(before: &Gray, moved: &Gray, back: &Gray, screen: (i32, i32)) -> Vec<Seen> {
+    // Pixels are gathered by squares. Those of one cursor, where it was and where it went, are in squares that touch.
+    const SQUARE: usize = 16;
+    let columns = before.width.div_ceil(SQUARE);
+    let mut squares: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
     for y in 0..before.height {
         let rows = before.row(y).iter().zip(moved.row(y)).zip(back.row(y));
-        places.extend(rows.enumerate().filter_map(|(x, ((&before, &moved), &back))| {
-            let cursor =
-                moved.abs_diff(before) > CHANGED && moved.abs_diff(back) > CHANGED && before.abs_diff(back) < SAME;
-            cursor.then_some((x, y))
-        }));
+        for (x, ((&before, &moved), &back)) in rows.enumerate() {
+            if moved.abs_diff(before) > CHANGED && moved.abs_diff(back) > CHANGED && before.abs_diff(back) < SAME {
+                squares.entry(y / SQUARE * columns + x / SQUARE).or_default().push((x, y));
+            }
+        }
     }
-    if places.len() < ENOUGH {
-        return None;
-    }
-    // Stray pixels far from the bulk of the change do not count.
-    let middle_x = median(places.iter().map(|p| p.0 as f64))?;
-    let middle_y = median(places.iter().map(|p| p.1 as f64))?;
-    places.retain(|(x, y)| (*x as f64 - middle_x).abs() < 80.0 && (*y as f64 - middle_y).abs() < 80.0);
-    if places.len() < ENOUGH {
-        return None;
-    }
-    let range = |values: &mut dyn Iterator<Item = usize>| {
-        let (low, high) = values.fold((usize::MAX, 0), |(low, high), v| (low.min(v), high.max(v)));
-        (low as f64, high as f64)
-    };
-    let (left, right) = range(&mut places.iter().map(|p| p.0));
-    let (top, bottom) = range(&mut places.iter().map(|p| p.1));
     let (kx, ky) = (before.width as f64 / f64::from(screen.0), before.height as f64 / f64::from(screen.1));
-    let fits = (right - left) / kx <= CURSOR_BOX && (bottom - top) / ky <= CURSOR_BOX;
-    fits.then_some((left / kx, top / ky))
+    let mut found = Vec::new();
+    while let Some((first, pixels)) = squares.pop_first() {
+        let (mut left, mut right, mut top, mut bottom, mut count) = (usize::MAX, 0, usize::MAX, 0, 0);
+        let mut piece = vec![(first, pixels)];
+        while let Some((square, pixels)) = piece.pop() {
+            count += pixels.len();
+            for (x, y) in pixels {
+                (left, right, top, bottom) = (left.min(x), right.max(x), top.min(y), bottom.max(y));
+            }
+            let (column, row) = (square % columns, square / columns);
+            for row in row.saturating_sub(1)..=row + 1 {
+                for column in column.saturating_sub(1)..=(column + 1).min(columns - 1) {
+                    piece.extend(squares.remove_entry(&(row * columns + column)));
+                }
+            }
+        }
+        let (width, height) = ((right - left + 1) as f64 / kx, (bottom - top + 1) as f64 / ky);
+        let fits = |side: f64| (SMALLEST..=LARGEST).contains(&side);
+        if count >= ENOUGH && fits(width) && fits(height) {
+            found.push(Seen { left: left as f64 / kx, top: top as f64 / ky });
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -431,6 +516,30 @@ mod tests {
     }
 
     #[test]
+    fn the_scale_is_the_one_that_most_stops_agree_on() {
+        let stop = |counts: (f64, f64), others: &[(f64, f64)]| Stop {
+            counts,
+            places: others.iter().copied().chain([(1.25 * counts.0 + 2.0, 0.94 * counts.1 - 1.0)]).collect(),
+        };
+        let clock = (1245.0, 10.0);
+        let mark = (520.0, 400.0);
+        let mut stops = vec![
+            stop((150.0, 150.0), &[clock, mark]),
+            stop((330.0, 250.0), &[clock]),
+            stop((520.0, 330.0), &[mark, clock]),
+            stop((700.0, 420.0), &[mark]),
+        ];
+        // The cursor was missed there.
+        stops[1].places.truncate(1);
+        let scale = fit(&stops).unwrap();
+        assert!((scale.x - 1.25).abs() < 0.001 && (scale.y - 0.94).abs() < 0.001, "{scale:?}");
+        assert!((scale.origin_x - 2.0).abs() < 0.001 && (scale.origin_y + 1.0).abs() < 0.001, "{scale:?}");
+        // Things that move by themselves only.
+        assert_eq!(fit(&[Stop { counts: (150.0, 150.0), places: vec![clock] }]), None);
+        assert_eq!(fit(&[]), None);
+    }
+
+    #[test]
     fn the_cursor_is_what_comes_back() {
         let background = Gray::new(1920, 1080);
         let with = |cursor: Option<(usize, usize)>, clock: u8| {
@@ -445,15 +554,23 @@ mod tests {
             }
             picture
         };
-        let (before, moved, back) =
-            (with(Some((300, 150)), 0), with(Some((318, 150)), 200), with(Some((300, 150)), 200));
-        assert_eq!(cursor_corner(&before, &moved, &back, (1280, 720)), Some((200.0, 100.0)));
+        let at = |left, clock| with(Some((left, 150)), clock);
+        let (before, moved, back) = (at(300, 0), at(318, 200), at(300, 200));
+        let found = cursors(&before, &moved, &back, (1280, 720));
+        assert_eq!(found.iter().map(|cursor| (cursor.left, cursor.top)).collect::<Vec<_>>(), [(200.0, 100.0)]);
         // Nothing moved but the clock.
         let still = with(Some((300, 150)), 200);
-        assert_eq!(cursor_corner(&before, &still, &still, (1280, 720)), None);
+        assert_eq!(cursors(&before, &still, &still, (1280, 720)), []);
         // A whole button lights up under the cursor.
         let mut lit = background.clone();
         lit.pixels[150 * 1920..190 * 1920].fill(120);
-        assert_eq!(cursor_corner(&background, &lit, &background, (1280, 720)), None);
+        assert_eq!(cursors(&background, &lit, &background, (1280, 720)), []);
+        // The marks that blink where text goes, in a console and in a form.
+        let mut blinking = background.clone();
+        for y in 0..30 {
+            blinking.pixels[(700 + y) * 1920 + 400..][..2].fill(255);
+            blinking.pixels[(600 + y / 10) * 1920 + 900..][..12].fill(255);
+        }
+        assert_eq!(cursors(&background, &blinking, &background, (1280, 720)), []);
     }
 }

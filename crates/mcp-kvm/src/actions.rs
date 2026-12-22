@@ -4,6 +4,9 @@
 //! the messages between machines, and the command line. The comments on the
 //! fields are what the agent reads in the tool's description and what
 //! `--help` shows.
+//!
+//! `group(skip)`: the command line would otherwise make of each type a group of
+//! its name, which is also that of the command it is in.
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use clap::{Args, ValueEnum};
@@ -41,6 +44,7 @@ pub struct Flash {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 pub struct Screenshot {
     /// Wait up to this long, 60 at most, for the screen to look different from the last screenshot, then to hold
     /// still. For what takes time: a start-up, an installation
@@ -50,6 +54,7 @@ pub struct Screenshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 #[command(allow_negative_numbers = true)]
 pub struct Zoom {
     /// Left edge of the region, in screenshot pixels
@@ -95,6 +100,7 @@ impl Button {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 #[command(allow_negative_numbers = true)]
 pub struct Click {
     /// Pixels from the left of the screenshot
@@ -122,6 +128,7 @@ pub struct Click {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 #[command(allow_negative_numbers = true)]
 pub struct Move {
     /// Pixels from the left of the screenshot
@@ -137,6 +144,7 @@ pub struct Move {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 #[command(allow_negative_numbers = true)]
 pub struct Drag {
     /// Where to press: pixels from the left of the screenshot
@@ -183,6 +191,7 @@ impl Direction {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 #[command(allow_negative_numbers = true)]
 pub struct Scroll {
     /// Pixels from the left of the screenshot
@@ -204,6 +213,7 @@ pub struct Scroll {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 pub struct TypeText {
     /// The text, as it should appear
     pub text: String,
@@ -214,6 +224,7 @@ pub struct TypeText {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 pub struct Key {
     /// A key or a combination, e.g. "enter", "ctrl+c", "win+r", "f5"
     pub keys: String,
@@ -237,6 +248,7 @@ pub struct Key {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 pub struct SetKeyboardLayout {
     /// "us" is QWERTY, "fr" is AZERTY
     #[arg(value_enum)]
@@ -249,6 +261,7 @@ pub struct SetKeyboardLayout {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 pub struct RecalibratePointer {
     /// Return the screen once it has settled
     #[serde(default = "yes")]

@@ -4,7 +4,7 @@
 //! port of this machine (the bridge board) or through another program (a board
 //! alone, whose serial port is on the target itself: see [`crate::relay`]).
 use std::fmt;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::process::{Child, ChildStdin, Command as Process, Stdio};
 use std::str::FromStr;
 use std::sync::mpsc;
@@ -110,9 +110,14 @@ impl Channel for Serial {
             Error::Board("board not found: no serial port with the mcp-kvm USB identity on this machine".into())
         })?;
         let port = serialport::new(&name, BAUD).timeout(Duration::from_secs(2)).open().map_err(|e| {
-            Error::Board(format!(
-                "cannot open {name}: {e} (it may be in use by another mcp-kvm, or not allowed to this account)"
-            ))
+            let hint = match e.kind() {
+                serialport::ErrorKind::Io(ErrorKind::PermissionDenied) => {
+                    " (this account may not use it: on Linux, it must be in the dialout group)"
+                }
+                serialport::ErrorKind::Io(ErrorKind::ResourceBusy) => " (another mcp-kvm may be using it)",
+                _ => "",
+            };
+            Error::Board(format!("cannot open {name}: {e}{hint}"))
         })?;
         self.open = Some((port, Vec::new()));
         Ok(true)
@@ -147,7 +152,7 @@ impl Channel for Serial {
                     return Err(broken("the board was unplugged"));
                 }
                 Ok(n) => received.extend_from_slice(&chunk[..n]),
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
                 Err(e) => {
                     self.open = None;
                     return Err(broken(e));

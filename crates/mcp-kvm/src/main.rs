@@ -1,4 +1,5 @@
 //! The program: the service, and the commands to use it by hand.
+use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -201,7 +202,8 @@ impl Act {
 async fn main() -> ExitCode {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,mcp_kvm=info".into());
     // The output belongs to the client of `stdio` and to the lines of `relay`.
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).without_time().init();
+    let log = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).without_time();
+    log.with_ansi(std::io::stderr().is_terminal()).init();
     match run(Cli::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
@@ -314,4 +316,27 @@ async fn asked_to_stop() {
         }
     }
     tokio::signal::ctrl_c().await.ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_commands_make_sense() {
+        Cli::command().debug_assert();
+        let act = |line: &str| match Cli::try_parse_from(line.split(' ')).unwrap().command {
+            Command::Act(act) => act.split(),
+            _ => panic!("{line}"),
+        };
+        let (action, machine, file) = act("mcp-kvm click 640 -3 --button right --modifiers ctrl --machine pi --shot a.jpg");
+        let Action::Click(click) = action else { panic!("{action:?}") };
+        assert_eq!((click.x, click.y, click.modifiers.as_str(), click.screenshot), (640, -3, "ctrl", true));
+        assert_eq!((machine.as_deref(), file), (Some("pi"), Some("a.jpg".into())));
+        let (action, ..) = act("mcp-kvm key delete --repeat 60 --interval-seconds 0.5");
+        assert!(matches!(action, Action::Key(Key { repeat: 60, screenshot: false, .. })), "{action:?}");
+        let (action, ..) = act("mcp-kvm layout fr linux");
+        assert!(matches!(action, Action::SetKeyboardLayout(SetKeyboardLayout { target_os: Some(_), .. })));
+    }
 }
