@@ -8,11 +8,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::modules::{self, Index};
 use crate::network::{self, Card, News, Way};
-use crate::partition::{self, LABEL, Mounted, mount};
+use crate::partition::{self, LABEL, Mounted, Start, mount};
 use crate::settings::Settings;
 use crate::{Result, efi, log, say};
 
@@ -22,6 +22,14 @@ const PARTITION: &str = "/mnt/selector";
 /// The settings of the partition can be changed by hand. If they cannot be used, these take their place.
 const BUILT_IN_SETTINGS: &str = "/etc/selector.toml";
 const LOG: &str = "selector-last.log";
+
+/// A system that is back here sooner than this has not really started. On a slow PC, most of it goes by before the
+/// selector runs again.
+const TOO_SOON: Duration = Duration::from_secs(60);
+/// It is given up after so many times in a row: updating a system may take several quick restarts.
+const TRIES: u32 = 3;
+/// A clock before that (December 2025) has lost the time: nothing can be told from it.
+const CLOCK_IS_RIGHT_FROM: u64 = 1_764_547_200;
 
 pub fn run() -> ! {
     let systems =
@@ -70,7 +78,7 @@ fn select() {
     log::keep_in(partition.as_ref().map(|partition| partition.folder.join(LOG)));
 
     match choose(&mut drivers, partition.as_ref()) {
-        Ok(()) => match partition.as_ref().map(Mounted::note_success) {
+        Ok(start) => match partition.as_ref().map(|partition| partition.note_success(&start)) {
             Some(Err(why)) => say!("the success could not be noted: {why}"),
             _ => say!("done"),
         },
@@ -104,14 +112,16 @@ fn read_settings(partition: Option<&Mounted>) -> Result<Settings> {
 }
 
 /// Finds which system is wanted, and has the firmware start it next.
-fn choose(drivers: &mut Drivers, partition: Option<&Mounted>) -> Result<()> {
+fn choose(drivers: &mut Drivers, partition: Option<&Mounted>) -> Result<Start> {
     let settings = read_settings(partition)?;
     let (wish, way) = match ask(drivers, &settings) {
         Ok((Some(wish), way)) => (Ok(wish), Some(way)),
         Ok((None, way)) => (Err("no wish on the broker".into()), Some(way)),
         Err(why) => (Err(why), None),
     };
-    let choice = Choice::make(wish, &settings, &efi::entries()?, efi::current())?;
+    let last = partition.and_then(Mounted::last_start);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let (choice, start) = Choice::that_starts(wish, &settings, &efi::entries()?, efi::current(), last.as_ref(), now)?;
     say!("target: {}", choice.describe());
     efi::set_next(choice.entry)?;
     say!("next start: Boot{:04X}", choice.entry);
@@ -125,7 +135,7 @@ fn choose(drivers: &mut Drivers, partition: Option<&Mounted>) -> Result<()> {
             say!("the broker was not told: {why}");
         }
     }
-    Ok(())
+    Ok(start)
 }
 
 /// Looks for the broker through every card at once: the first answer counts.
@@ -214,6 +224,35 @@ impl Choice {
         Ok(Self { target, entry, reason: Some(reason) })
     }
 
+    /// The same, unless it is a system that has just been started several times, and was back here each time at once: the
+    /// firmware passes over an entry that it cannot start, and comes to the next one, the selector.
+    fn that_starts(
+        wish: Result<String>,
+        settings: &Settings,
+        entries: &[efi::Entry],
+        current: Option<u16>,
+        last: Option<&Start>,
+        now: u64,
+    ) -> Result<(Self, Start)> {
+        let choice = Self::make(wish, settings, entries, current)?;
+        let is_back = |last: &&Start| {
+            let soon = last.at..last.at + TOO_SOON.as_secs();
+            last.entry == choice.entry && last.at >= CLOCK_IS_RIGHT_FROM && soon.contains(&now)
+        };
+        let times = last.filter(is_back).map_or(0, |last| last.times) + 1;
+        if times <= TRIES {
+            let start = Start { entry: choice.entry, at: now, times };
+            return Ok((choice, start));
+        }
+        let why = format!("{} does not start", choice.target);
+        let fallback = Self::make(Err(why.clone()), settings, entries, current)?;
+        if fallback.entry == choice.entry {
+            return Err(why);
+        }
+        let start = Start { entry: fallback.entry, at: now, times: 1 };
+        Ok((fallback, start))
+    }
+
     fn describe(&self) -> String {
         match &self.reason {
             None => self.target.clone(),
@@ -280,5 +319,36 @@ mod tests {
         );
         assert!(choice(Err("no network"), &["ubuntu"], None).unwrap_err().contains("no firmware entry for agent"));
         assert!(choice(Ok("agent"), &["agent"], Some(1)).is_err(), "never itself");
+    }
+
+    /// Starts the PC again and again with the same wish. Gives what each run chooses.
+    fn starts(wish: &str, seconds_between: i64, count: usize) -> Vec<Result<String>> {
+        let settings = Settings::parse(include_str!("../selector.example.toml")).unwrap();
+        let entries: Vec<_> = [(1, "selector"), (2, "Windows Boot Manager"), (3, "agent")]
+            .map(|(number, name)| efi::Entry { number, name: name.into() })
+            .into();
+        let (mut last, mut now) = (None, 1_766_400_000);
+        let mut run = || {
+            now += seconds_between;
+            let made = Choice::that_starts(Ok(wish.into()), &settings, &entries, Some(1), last.as_ref(), now as u64);
+            made.map(|(choice, start)| {
+                last = Some(start);
+                choice.describe()
+            })
+        };
+        (0..count).map(|_| run()).collect()
+    }
+
+    #[test]
+    fn a_system_that_does_not_start_is_given_up() {
+        let windows = || Ok("windows".to_owned());
+        let instead = Ok("agent (fallback: windows does not start)".to_owned());
+        assert_eq!(starts("windows", 25, 5), [windows(), windows(), windows(), instead, windows()]);
+        // When it is the fallback itself, the firmware takes over.
+        let agent = || Ok("agent".to_owned());
+        assert_eq!(starts("agent", 25, 4), [agent(), agent(), agent(), Err("agent does not start".into())]);
+        // A system that someone restarts, however often. A clock that goes back tells nothing.
+        assert_eq!(starts("windows", 61, 6), [windows(), windows(), windows(), windows(), windows(), windows()]);
+        assert_eq!(starts("windows", -3600, 5), [windows(), windows(), windows(), windows(), windows()]);
     }
 }

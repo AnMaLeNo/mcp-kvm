@@ -57,6 +57,7 @@ impl Service {
             .route_service("/mcp", mcp)
             .route(LINK_PATH, get(link).with_state((self.machines.clone(), stopping.clone())))
             .layer(middleware::from_fn(local_programs_only));
+        self.machines.expect(&self.peers);
         for destination in self.peers {
             tokio::spawn(stopping.clone().run_until_cancelled_owned(self.machines.clone().keep_linked(destination)));
         }
@@ -114,7 +115,7 @@ async fn link(
     let upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(stopping.run_until_cancelled_owned(async move {
         if let Ok(stream) = upgrade.await {
-            machines.converse(TokioIo::new(stream)).await;
+            machines.converse(TokioIo::new(stream), None).await;
         }
     }));
     (StatusCode::SWITCHING_PROTOCOLS, [(CONNECTION, "upgrade"), (UPGRADE, LINK_PROTOCOL)]).into_response()

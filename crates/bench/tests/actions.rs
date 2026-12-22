@@ -399,6 +399,90 @@ fn a_key_is_tapped_through_a_restart() {
 }
 
 #[test]
+fn the_mouse_is_chosen_again_after_a_restart() {
+    for keeps_power in [true, false] {
+        let mut bench = bench(Computing::default(), Boards { keeps_power, ..Boards::default() }, "");
+        for _ in 0..2 {
+            let outcome = bench.click(300, 400).unwrap();
+            assert!(outcome.text.contains("absolute pointer"), "{}", outcome.text);
+        }
+        // It restarts, and stops in its firmware setup.
+        bench.desktop.state().on = false;
+        std::thread::sleep(Duration::from_millis(300));
+        bench.desktop.state().options.mouse = Mouse::Firmware { x: 1.25, y: 0.94 };
+        bench.desktop.state().on = true;
+        std::thread::sleep(Duration::from_millis(100));
+        let outcome = bench.click(500, 200).unwrap();
+        assert!(outcome.text.contains("relative mouse, 1.25 x 0.94"), "{keeps_power}: {}", outcome.text);
+    }
+}
+
+#[test]
+fn a_text_cut_by_a_restart_is_not_said_to_be_typed() {
+    for keeps_power in [true, false] {
+        let mut bench = bench(Computing::default(), Boards { keeps_power, ..Boards::default() }, "");
+        bench.type_text("a").unwrap();
+        bench.desktop.state().key_time = Duration::from_millis(15);
+        let desktop = bench.desktop.clone();
+        let restart = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            desktop.state().on = false;
+            std::thread::sleep(Duration::from_millis(200));
+            desktop.state().on = true;
+        });
+        let outcome = bench.type_text("the quick brown fox jumps over the lazy dog");
+        assert_eq!(outcome.err(), Some(Error::NotTaken), "power kept: {keeps_power}");
+        restart.join().unwrap();
+        bench.type_text("b").unwrap();
+    }
+}
+
+/// A board of before version 1, on a link that fails once, when the fourth press is to be let go.
+struct Failing {
+    said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    failed: bool,
+}
+
+impl mcp_kvm::link::Channel for Failing {
+    fn ready(&mut self) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn send(&mut self, line: &str) -> Result<()> {
+        let mut said = self.said.lock().unwrap();
+        let presses = said.iter().filter(|line| line.ends_with(" 4c")).count();
+        if presses == 4 && line == "k" && !self.failed {
+            self.failed = true;
+            return Err(Error::Board("the link to the board failed".into()));
+        }
+        said.push(line.into());
+        Ok(())
+    }
+
+    fn receive(&mut self, _: Duration) -> Result<Option<String>> {
+        let answer = match self.said.lock().unwrap().last().map(String::as_str) {
+            Some("info") => "ok ver=0.5.0 mounted=1 suspended=0 enum=1 boot=00 leds=00 up=1000",
+            Some(line) if line.starts_with('#') => "err unknown command",
+            _ => "ok",
+        };
+        Ok(Some(answer.into()))
+    }
+}
+
+#[test]
+fn a_key_tapped_does_not_stay_down_when_the_link_fails() {
+    let said = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+    let settings = Options::parse_from(["test"]).settings;
+    let board = Board::new(Box::new(Failing { said: said.clone(), failed: false }));
+    let camera = Camera::new(Box::new(Desktop::new(Computing::default())));
+    let mut kvm = Kvm::new(board, camera, &settings, Stop::default());
+    let tap = Key { repeat: 4, interval_seconds: 0.01, ..key("delete") };
+    let outcome = kvm.perform(Action::Key(tap), &|| false).unwrap();
+    assert!(outcome.text.contains("did not take 1 of them"), "{}", outcome.text);
+    assert_eq!(said.lock().unwrap().last().map(String::as_str), Some("r"), "{:?}", said.lock().unwrap());
+}
+
+#[test]
 fn a_board_unplugged_is_found_again() {
     let folder = tempfile::tempdir().unwrap();
     let port = folder.path().join("board");

@@ -165,7 +165,7 @@ fn install_on(partition: &Mounted, settings: Option<&Path>, contents: &Contents)
     let grub = include_str!("../grub.cfg").replace("@FOLDER@", &folder);
     write(&place(&format!("EFI/{vendor}/grub.cfg")), grub.as_bytes())?;
     let note = place(&format!("EFI/{vendor}/grubenv"));
-    partition::write_note(&note, false).map_err(|e| format!("{}: {e}", note.display()))?;
+    partition::write_note(&note, None).map_err(|e| format!("{}: {e}", note.display()))?;
 
     // The kernel and the image go together. The previous pair stays at hand.
     write(&place("vmlinuz.new"), &fs::read(&kernel).map_err(|e| format!("{}: {e}", kernel.display()))?)?;

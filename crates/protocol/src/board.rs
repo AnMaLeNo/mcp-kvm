@@ -189,7 +189,7 @@ impl<R: Report, const N: usize> Outbox<R, N> {
     }
 
     /// How many reports the target has not taken.
-    fn count(&self) -> u16 {
+    pub fn count(&self) -> u16 {
         self.waiting.len() as u16 + u16::from(self.leaving.is_some())
     }
 

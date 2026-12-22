@@ -274,14 +274,16 @@ enum Dialect {
 
 /// Attempts to get a framed command through.
 const ATTEMPTS: u32 = 4;
+/// What a board says of a line that it can make nothing of.
+const UNKNOWN: &str = "err unknown command";
 
 /// The target board, wherever it is.
 pub struct Board {
     channel: Box<dyn Channel>,
     dialect: Option<Dialect>,
     number: u16,
-    /// Reports sent since the target was last known to have taken everything.
-    unsynced: u32,
+    /// Reports sent since the target was last known to have taken everything, and since when.
+    unsynced: Option<(u32, Instant)>,
 }
 
 impl Board {
@@ -289,23 +291,34 @@ impl Board {
         // Not the number a previous server ended on: the board would take the
         // first command for a repetition.
         let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        Self { channel, dialect: None, number: clock.subsec_micros() as u16, unsynced: 0 }
+        Self { channel, dialect: None, number: clock.subsec_micros() as u16, unsynced: None }
     }
 
     /// Has the board carry out a command. Returns what follows "ok" in its answer.
     pub fn command(&mut self, command: &Command) -> Result<String> {
         debug_assert!(*command != Command::Sync);
-        self.unsynced += match command {
+        let reports = match command {
             Command::Type(strokes) => 3 * strokes.len() as u32 + 1,
             Command::Keys(_) | Command::Pointer { .. } | Command::Mouse { .. } | Command::Wheel { .. } => 1,
-            Command::Release => 3,
             _ => 0,
         };
+        if reports > 0 {
+            self.unsynced.get_or_insert((0, Instant::now())).0 += reports;
+        }
         // Writing a piece of firmware erases flash memory now and then.
         let slow = matches!(command, Command::UpdateBegin { .. } | Command::UpdateData { .. } | Command::UpdateEnd);
         let patience = Duration::from_millis(if slow { 2500 } else { 400 });
-        let answer = self.exchange(command, patience, Duration::from_secs(3))?;
-        read_answer(command.name(), &answer)
+        let answer = self.exchange(command, patience, Duration::from_secs(3));
+        let result = answer.and_then(|answer| read_answer(command.name(), &answer));
+        if result.is_err() {
+            self.begin();
+        }
+        result
+    }
+
+    /// Starts anew: what was sent before is not asked about any more.
+    pub fn begin(&mut self) {
+        self.unsynced = None;
     }
 
     /// Waits until the target has taken everything sent. [`Error::NotTaken`] if it takes nothing.
@@ -313,10 +326,15 @@ impl Board {
         // The board gives up by itself when the target takes nothing for 5 s. What
         // is left to bound is a board that dies meanwhile: a report takes a boot
         // loader 0.13 s at worst.
-        let reports = std::mem::take(&mut self.unsynced);
+        let (reports, since) = self.unsynced.take().unwrap_or((0, Instant::now()));
         let limit = Duration::from_secs(7) + Duration::from_millis(400) * reports;
         let answer = self.exchange(&Command::Sync, Duration::from_secs(1), limit)?;
-        read_answer("sync", &answer).map(|_| ())
+        let elapsed = since.elapsed();
+        let state = read_answer("sync", &answer)?;
+        // A board that has started meanwhile knows nothing of what the one before it was sent. Those of before version
+        // 1 do not give their age.
+        let age = state.strip_prefix("up=").and_then(|age| age.parse().ok()).map(Duration::from_millis);
+        if age.is_some_and(|age| age < elapsed) { Err(Error::NotTaken) } else { Ok(()) }
     }
 
     pub fn info(&mut self) -> Result<String> {
@@ -355,7 +373,7 @@ impl Board {
         answer.ok_or_else(|| self.explain_silence(command.name()))
     }
 
-    /// Asks once in frames: an earlier board answers that it does not know the command.
+    /// Asks in frames. A board of before version 1 does not know them, and says which one it is when asked without.
     fn find_dialect(&mut self) -> Result<Dialect> {
         // End whatever half line a previous user of the channel may have left.
         self.channel.send("")?;
@@ -364,17 +382,19 @@ impl Board {
             self.channel.send(&frame::frame(self.number, Command::Info).to_string())?;
             let deadline = Instant::now() + Duration::from_millis(500);
             while let Some(line) = self.channel.receive(deadline.saturating_duration_since(Instant::now()))? {
-                match frame::parse(line.as_bytes()) {
-                    Ok(Line::Framed { number, .. }) if number == self.number => {
-                        self.dialect = Some(Dialect::Framed);
-                        return Ok(Dialect::Framed);
+                let is_early = |answer: &str| Info::parse(answer).is_some_and(|info| info.major() == 0);
+                let dialect = match frame::parse(line.as_bytes()) {
+                    Ok(Line::Framed { number, .. }) if number == self.number => Dialect::Framed,
+                    // This does not tell: any board may say so of a line that the wire has damaged.
+                    Ok(Line::Plain(UNKNOWN)) => {
+                        self.channel.send(&Command::Info.to_string())?;
+                        continue;
                     }
-                    Ok(Line::Plain("err unknown command")) => {
-                        self.dialect = Some(Dialect::Plain);
-                        return Ok(Dialect::Plain);
-                    }
-                    _ => {}
-                }
+                    Ok(Line::Plain(answer)) if is_early(answer) => Dialect::Plain,
+                    _ => continue,
+                };
+                self.dialect = Some(dialect);
+                return Ok(dialect);
             }
         }
         Err(self.explain_silence("info"))
@@ -385,8 +405,8 @@ impl Board {
         let line = frame::frame(self.number, command).to_string();
         let give_up = Instant::now() + limit.max(patience * ATTEMPTS);
         // In a row: a board that says something, even damaged, is worth another try.
-        let mut silences = 0;
-        while silences < ATTEMPTS && Instant::now() < give_up {
+        let (mut silences, mut refusals) = (0, 0);
+        while silences < ATTEMPTS && refusals < ATTEMPTS && Instant::now() < give_up {
             self.channel.send(&line)?;
             let deadline = Instant::now() + patience;
             silences += 1;
@@ -399,20 +419,24 @@ impl Board {
                         // Busy, but alive.
                         silences = 0;
                     }
-                    // The board says that the line reached it damaged, or its answer was.
-                    Ok(Line::Plain("err damaged")) | Err(_) => {
-                        silences = 0;
+                    // The late answer to an earlier command.
+                    Ok(Line::Framed { .. }) => {}
+                    // The line reached the board damaged, or its answer came back so.
+                    Ok(Line::Plain(answer)) => {
+                        (silences, refusals) = (0, if answer == UNKNOWN { refusals + 1 } else { 0 });
                         break;
                     }
-                    // Another board, or another firmware, has taken its place.
-                    Ok(Line::Plain("err unknown command")) => {
-                        self.dialect = None;
-                        return Err(Error::Board("the board changed during the command: try again".into()));
+                    Err(_) => {
+                        (silences, refusals) = (0, 0);
+                        break;
                     }
-                    // The late answer to an earlier command.
-                    Ok(_) => {}
                 }
             }
+        }
+        if refusals == ATTEMPTS {
+            // It knows no frames: another board, or another firmware, has taken its place.
+            self.dialect = None;
+            return Err(Error::Board("the board changed during the command: try again".into()));
         }
         Ok(None)
     }
@@ -446,5 +470,178 @@ fn read_answer(name: &str, answer: &str) -> Result<String> {
         ("err", NOT_TAKEN) => Err(Error::NotTaken),
         ("err", why) => Err(Error::Board(format!("the board refused {name:?}: {why}"))),
         _ => Err(Error::Board(format!("the board answered {answer:?} to {name:?}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kvm_protocol::board::{Hardware, LineReader, Target};
+    use kvm_protocol::command::{Stroke, Trust};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    struct NoFirmware;
+
+    impl Hardware for NoFirmware {
+        fn reboot(&mut self) {}
+        fn bootsel(&mut self) {}
+        fn trust(&self) -> Trust {
+            Trust::Confirmed
+        }
+        fn update_keep(&mut self) -> Result<(), &'static str> {
+            Ok(())
+        }
+        fn update_begin(&mut self, _: u32) -> Result<(), &'static str> {
+            Err("no")
+        }
+        fn update_write(&mut self, _: u32, _: &[u8]) -> Result<(), &'static str> {
+            Err("no")
+        }
+        fn update_end(&mut self, _: u32, _: u32) -> Result<(), &'static str> {
+            Err("no")
+        }
+    }
+
+    /// The two boards on a wire that changes characters, loses some, and where what is lost of an answer makes the
+    /// target board miss the start of what comes next.
+    struct BadWire {
+        target: Target,
+        to_target: LineReader,
+        to_server: Vec<u8>,
+        /// One character in so many is damaged.
+        one_in: u64,
+        random: u64,
+        deaf: bool,
+        /// Milliseconds since the target board started.
+        now: u64,
+        typed: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl BadWire {
+        fn new(one_in: u64, seed: u64) -> (Self, Arc<Mutex<Vec<u8>>>) {
+            let typed = Arc::<Mutex<Vec<u8>>>::default();
+            let mut target = Target::new("1.0.0");
+            target.usb_changed(true);
+            let (to_target, to_server) = (LineReader::new(), Vec::new());
+            let random = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed);
+            (
+                Self { target, to_target, to_server, one_in, random, deaf: false, now: 60_000, typed: typed.clone() },
+                typed,
+            )
+        }
+
+        fn cross(&mut self, byte: u8) -> Option<u8> {
+            for shift in [13, -7, 17] {
+                self.random ^= if shift > 0 { self.random << shift } else { self.random >> -shift };
+            }
+            let dice = self.random >> 8;
+            if self.one_in == 0 || !dice.is_multiple_of(self.one_in) {
+                return Some(byte);
+            }
+            (dice >> 20 & 1 == 0).then(|| byte ^ 1 << (dice >> 24 & 7))
+        }
+
+        fn answer(&mut self, line: &[u8]) {
+            for byte in line.iter().chain(b"\n") {
+                match self.cross(*byte) {
+                    Some(byte) => self.to_server.push(byte),
+                    None => self.deaf = true,
+                }
+            }
+        }
+    }
+
+    impl Channel for BadWire {
+        fn ready(&mut self) -> Result<bool> {
+            Ok(false)
+        }
+
+        fn send(&mut self, line: &str) -> Result<()> {
+            for byte in line.bytes().chain([b'\n']) {
+                let Some(byte) = self.cross(byte).filter(|_| !std::mem::take(&mut self.deaf)) else { continue };
+                let (target, now) = (&mut self.target, self.now);
+                let answer = self.to_target.push(byte, |line| target.line(line?, now, &mut NoFirmware)).flatten();
+                if let Some(answer) = answer {
+                    self.answer(answer.as_bytes());
+                }
+            }
+            Ok(())
+        }
+
+        /// Nobody waits here: what has not come by now will not.
+        fn receive(&mut self, _: Duration) -> Result<Option<String>> {
+            loop {
+                if let Some(end) = self.to_server.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = self.to_server.drain(..=end).collect();
+                    return Ok(Some(String::from_utf8_lossy(&line).trim().to_owned()));
+                }
+                self.now += 10;
+                if let Some(report) = self.target.keyboard.next(self.now) {
+                    self.typed.lock().unwrap().extend(report.keys.iter().filter(|key| **key != 0));
+                    self.target.keyboard.left(true, self.now);
+                }
+                match self.target.tick(self.now) {
+                    Some(answer) => self.answer(answer.as_bytes()),
+                    None if self.target.keyboard.count() == 0 => return Ok(None),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    fn stroke(key: u8) -> Command<'static> {
+        Command::Type([Stroke::new(0, key)].into_iter().collect())
+    }
+
+    #[test]
+    fn whatever_the_wire_does_nothing_is_typed_wrong_or_twice() {
+        let (mut failures, count) = (0, 3000);
+        for seed in 1..=8 {
+            let (wire, typed) = BadWire::new(60, seed);
+            let mut board = Board::new(Box::new(wire));
+            let mut sent = VecDeque::new();
+            for i in 0..count {
+                let key = 4 + (i % 97) as u8;
+                sent.push_back((key, board.command(&stroke(key)).is_ok()));
+                if i % 7 == 0 {
+                    failures += u32::from(board.sync().is_err());
+                }
+            }
+            // All that was sent is there once and in order, but for what the server knows that it may have missed.
+            for key in typed.lock().unwrap().iter() {
+                while let Some((other, sure)) = sent.pop_front()
+                    && other != *key
+                {
+                    assert!(!sure, "{other} was not typed");
+                }
+            }
+            failures += sent.iter().filter(|(_, sure)| !sure).count() as u32;
+        }
+        assert!(failures < 40, "{failures} commands did not get through");
+    }
+
+    #[test]
+    fn one_damaged_line_does_not_pass_for_an_early_board() {
+        for seed in 1..=200 {
+            let (wire, _) = BadWire::new(12, seed);
+            let mut board = Board::new(Box::new(wire));
+            if board.info().is_ok() {
+                assert_eq!(board.dialect, Some(Dialect::Framed));
+            }
+        }
+    }
+
+    #[test]
+    fn a_board_that_started_meanwhile_took_nothing() {
+        let (mut wire, _) = BadWire::new(0, 1);
+        wire.now = 0;
+        let mut board = Board::new(Box::new(wire));
+        board.command(&stroke(4)).unwrap();
+        // It says that it is a few milliseconds old, and the key was sent earlier than that.
+        board.unsynced = Some((4, Instant::now() - Duration::from_secs(2)));
+        assert_eq!(board.sync(), Err(Error::NotTaken));
+        board.command(&stroke(5)).unwrap();
+        assert_eq!(board.sync(), Ok(()));
     }
 }

@@ -9,6 +9,7 @@
 //! tell apart, and a choice kept from one call to the next would send an agent's
 //! keys to the computer that another agent has chosen.
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -23,7 +24,7 @@ use tokio::time::timeout;
 
 use crate::actions::{Action, Outcome};
 use crate::operator::Operator;
-use crate::peer::{self, Answer, Answering, Ask, Failure, Peer};
+use crate::peer::{self, Answer, Answering, Ask, Failure, Identity, Peer};
 
 /// Where the services listen, on the machine itself only.
 pub const DEFAULT_PORT: u16 = 8930;
@@ -34,9 +35,13 @@ pub const LINK_PROTOCOL: &str = "mcp-kvm";
 /// Longest wait for a machine to say whether its hardware is there.
 const PRESENCE: Duration = Duration::from_millis(1500);
 
+/// Two machines that have the same name cannot be told apart: neither is used.
+const CONTESTED: &str = "two machines have this name: set KVM_NAME on one of them, then restart this service";
+
 pub struct Machines {
     /// Name of this one.
     pub name: String,
+    run: u64,
     here: Arc<Operator>,
     others: RwLock<BTreeMap<String, Link>>,
     opened: AtomicU64,
@@ -47,6 +52,7 @@ pub struct Machines {
 enum Link {
     Open { peer: Peer, number: u64 },
     Down(String),
+    Contested,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,14 +74,27 @@ impl std::fmt::Display for State {
 
 impl Machines {
     pub fn new(name: String, here: Arc<Operator>) -> Arc<Self> {
-        Arc::new(Self { name, here, others: RwLock::default(), opened: AtomicU64::new(0) })
+        let run = RandomState::new().hash_one(std::process::id());
+        Arc::new(Self { name, run, here, others: RwLock::default(), opened: AtomicU64::new(0) })
+    }
+
+    /// Has these machines counted from now on, before any of them is linked: until then an action without a machine
+    /// would go to the KVM of this one, even with half of it unplugged.
+    pub fn expect(&self, destinations: &[Destination]) {
+        let mut others = self.write();
+        for destination in destinations {
+            others.insert(destination.host.clone(), Link::Down("not linked yet: try again in a moment".into()));
+        }
     }
 
     /// Carries out an action on the KVM of the machine named, or without a name on
     /// that of the only machine whose hardware is plugged in. The text says which one
     /// it was, once there are several.
     pub async fn run(&self, machine: Option<&str>, action: Action) -> Result<Outcome, String> {
+        // Those two are for a board at hand, which may be the only part plugged in: no machine is guessed for them.
+        let is_for_here = matches!(action, Action::Raw(_) | Action::Flash(_));
         let machine = machine.map(str::trim).filter(|name| !name.is_empty());
+        let machine = machine.or_else(|| is_for_here.then_some(&*self.name));
         let known: Vec<String> = self.read().keys().cloned().collect();
         if known.is_empty() && machine.is_none_or(|name| name == self.name) {
             return self.here.perform(action).await.map_err(|e| e.to_string());
@@ -131,6 +150,7 @@ impl Machines {
         let peer = match link {
             Some(Link::Open { peer, .. }) => peer,
             Some(Link::Down(why)) => return Err(why),
+            Some(Link::Contested) => return Err(CONTESTED.into()),
             None => return Err("no longer linked".into()),
         };
         match peer.ask(Ask::Perform(action)).await {
@@ -149,6 +169,7 @@ impl Machines {
         let ask = others.into_iter().map(async |(name, link)| {
             let state = match link {
                 Link::Down(why) => State::Unreachable(why),
+                Link::Contested => State::Unreachable(CONTESTED.into()),
                 Link::Open { peer, .. } => match timeout(PRESENCE, peer.ask(Ask::Missing)).await {
                     Ok(Ok(Answer::Missing(missing))) => state(missing),
                     Ok(_) => State::Unreachable("the link has just broken".into()),
@@ -164,26 +185,43 @@ impl Machines {
     // -- conversations -----------------------------------------------------------
 
     /// Holds a conversation with whoever is at the other end of the stream, until it
-    /// ends. Gives the reason, and the name of the machine if it was one.
+    /// ends. Gives the reason, and the name of the machine if it was one. `alias` is
+    /// what it was called until it said its own name.
     pub async fn converse(
         self: &Arc<Self>,
         stream: impl AsyncRead + AsyncWrite + Send + 'static,
+        alias: Option<&str>,
     ) -> (Option<String>, String) {
-        let (peer, talk) = match peer::open(stream, Some(self.name.clone()), self.clone()).await {
+        let me = Identity { name: self.name.clone(), run: self.run };
+        let (peer, talk) = match peer::open(stream, Some(me), self.clone()).await {
             Ok(opened) => opened,
             Err(why) => return (None, why),
         };
-        let Some(name) = peer.name.clone() else {
+        let Some(Identity { name, run }) = peer.machine.clone() else {
             return (None, talk.await);
         };
         if name == self.name {
-            return (None, format!("both machines are called {name:?}: set KVM_NAME on one of them"));
+            let why = if run == self.run {
+                "this is the machine itself".into()
+            } else {
+                format!("both machines are called {name:?}: set KVM_NAME on one of them")
+            };
+            return (None, why);
         }
+        let entering = self.enter(&name, run, &peer, alias);
+        let mut talk = std::pin::pin!(talk);
+        let number = tokio::select! {
+            number = entering => number,
+            end = &mut talk => return (None, end),
+        };
+        let Some(number) = number else {
+            tracing::warn!("two machines are called {name:?}: neither is used");
+            let why = format!("two machines are called {name:?}: set KVM_NAME on one of them");
+            peer.dismiss(why.clone()).await;
+            talk.await;
+            return (None, why);
+        };
         tracing::info!("linked with {name}");
-        // A machine that comes back may do so before its previous link is known to
-        // be dead: the newest one counts.
-        let number = self.opened.fetch_add(1, Ordering::Relaxed);
-        self.write().insert(name.clone(), Link::Open { peer, number });
         let end = talk.await;
         tracing::info!("no longer linked with {name}: {end}");
         let mut others = self.write();
@@ -191,6 +229,39 @@ impl Machines {
             others.insert(name.clone(), Link::Down(format!("the link is down ({end})")));
         }
         (Some(name), end)
+    }
+
+    /// Has a machine that has just presented itself known by its name. None if that is
+    /// also the name of another one.
+    async fn enter(&self, name: &str, run: u64, peer: &Peer, alias: Option<&str>) -> Option<u64> {
+        let number = self.opened.fetch_add(1, Ordering::Relaxed);
+        let mut gone = None;
+        loop {
+            let (rival, its_number) = {
+                let mut others = self.write();
+                match others.get(name) {
+                    Some(Link::Contested) => return None,
+                    Some(Link::Open { peer: rival, number })
+                        if Some(*number) != gone && rival.machine.as_ref().is_some_and(|known| known.run != run) =>
+                    {
+                        (rival.clone(), *number)
+                    }
+                    _ => {
+                        if let Some(alias) = alias.filter(|alias| matches!(others.get(*alias), Some(Link::Down(_)))) {
+                            others.remove(alias);
+                        }
+                        others.insert(name.to_owned(), Link::Open { peer: peer.clone(), number });
+                        return Some(number);
+                    }
+                }
+            };
+            // It may be this machine before its service was restarted, on a link not known to be dead yet.
+            if matches!(timeout(PRESENCE, rival.ask(Ask::Missing)).await, Ok(Ok(_))) {
+                self.write().insert(name.to_owned(), Link::Contested);
+                return None;
+            }
+            gone = Some(its_number);
+        }
     }
 
     /// Keeps a conversation with the service of the machine `ssh` knows as
@@ -203,22 +274,23 @@ impl Machines {
             let start = Instant::now();
             let (name, why) = match destination.connect().await {
                 Ok(connection) => {
-                    let (name, end) = self.converse(connection.stream).await;
+                    let (name, end) = self.converse(connection.stream, Some(&known_as)).await;
                     // A failure of ssh explains more than the stream it closes.
                     (name, connection.complaint.await.unwrap_or(None).unwrap_or(end))
                 }
                 Err(why) => (None, why),
             };
+            known_as = name.unwrap_or(known_as);
             {
                 let mut others = self.write();
-                if let Some(name) = name {
-                    if name != known_as {
-                        others.remove(&known_as);
-                    }
-                    known_as = name;
-                }
-                if !matches!(others.get(&known_as), Some(Link::Open { peer, .. }) if peer.is_open()) {
-                    others.insert(known_as.clone(), Link::Down(format!("the link is down ({why})")));
+                let link = others.entry(known_as.clone()).or_insert_with(|| Link::Down(String::new()));
+                let is_of_use = match link {
+                    Link::Open { peer, .. } => peer.is_open(),
+                    Link::Down(_) => false,
+                    Link::Contested => true,
+                };
+                if !is_of_use {
+                    *link = Link::Down(format!("the link is down ({why})"));
                 }
             }
             if start.elapsed() > Duration::from_secs(60) {

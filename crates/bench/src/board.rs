@@ -46,11 +46,13 @@ pub struct Boards {
     pub before_frames: bool,
     /// Chance for each character on the wire to arrive damaged.
     pub noise: f64,
+    /// The computer leaves its USB ports under power while it is off or restarts.
+    pub keeps_power: bool,
 }
 
 impl Default for Boards {
     fn default() -> Self {
-        Self { before_frames: false, noise: 0.0 }
+        Self { before_frames: false, noise: 0.0, keeps_power: false }
     }
 }
 
@@ -81,15 +83,23 @@ impl Boards {
     }
 
     fn run(self, line: &mut File, mut computer: impl Computer, unplugged: &AtomicBool) {
-        let start = Instant::now();
         let mut noise = Noise { chance: self.noise, state: 0x9e37_79b9_7f4a_7c15 };
         let version = if self.before_frames { "0.5.0" } else { "1.0.0" };
-        let mut target = Target::new(version, Trust::Confirmed);
-        let mut bridge = Bridge::new("1.0.0", Trust::Confirmed);
+        let (mut target, mut started, mut has_power) = (Target::new(version), Instant::now(), true);
+        let mut bridge = Bridge::new("1.0.0");
         let (mut from_server, mut from_wire) = (LineReader::new(), LineReader::new());
         let (mut key_ready, mut mouse_ready) = (Instant::now(), Instant::now());
         while !unplugged.load(Ordering::Relaxed) {
-            let now = start.elapsed().as_millis() as u64 + 1;
+            let is_on = computer.is_on();
+            let had_power = std::mem::replace(&mut has_power, is_on || self.keeps_power);
+            if has_power && !had_power {
+                (target, started) = (Target::new(version), Instant::now());
+            }
+            if target.usb.mounted != is_on {
+                if is_on { target.usb_changed(true) } else { target.usb_reset() }
+            }
+            target.usb.leds = computer.leds();
+            let now = started.elapsed().as_millis() as u64 + 1;
             let mut received = [0; 1024];
             let count = match line.read(&mut received) {
                 Ok(count) => count,
@@ -97,10 +107,6 @@ impl Boards {
                 // Nobody has the port open.
                 Err(_) => 0,
             };
-            if target.usb.mounted != computer.is_on() {
-                target.usb_changed(computer.is_on());
-            }
-            target.usb.leds = computer.leds();
             let mut answers: Vec<String> = Vec::new();
             for byte in &received[..count] {
                 let passed = from_server.push(*byte, |text| {
@@ -113,8 +119,7 @@ impl Boards {
                         Handling::PassOn => Some(noise.over(text)),
                     }
                 });
-                // The target board has the power of the computer it is plugged into.
-                let Some(mut bytes) = passed.flatten().filter(|_| computer.is_on()) else { continue };
+                let Some(mut bytes) = passed.flatten().filter(|_| has_power) else { continue };
                 bytes.push(b'\n');
                 for byte in bytes {
                     let answer = from_wire.push(byte, |text| {
@@ -129,27 +134,27 @@ impl Boards {
                     }
                 }
             }
-            if computer.is_on() && computer.is_listening() {
+            if is_on && computer.is_listening() {
                 if Instant::now() >= key_ready
-                    && let Some(report) = target.next_keyboard(now)
+                    && let Some(report) = target.keyboard.next(now)
                 {
                     computer.keyboard(report);
-                    target.keyboard_taken(now);
+                    target.keyboard.left(true, now);
                     key_ready = Instant::now() + computer.key_time();
                 }
-                if let Some(report) = target.next_pointer() {
+                if let Some(report) = target.pointer.next(now) {
                     computer.pointer(report);
-                    target.pointer_taken(now);
+                    target.pointer.left(true, now);
                 }
                 if Instant::now() >= mouse_ready
-                    && let Some(report) = target.next_mouse()
+                    && let Some(report) = target.mouse.next(now)
                 {
                     computer.mouse(report);
-                    target.mouse_taken(now);
+                    target.mouse.left(true, now);
                     mouse_ready = Instant::now() + computer.mouse_time();
                 }
             }
-            if let Some(answer) = target.tick(now).filter(|_| computer.is_on()) {
+            if let Some(answer) = target.tick(now).filter(|_| has_power) {
                 answers.push(String::from_utf8_lossy(&noise.over(answer.as_bytes())).into_owned());
             }
             for answer in answers {
@@ -167,6 +172,12 @@ struct NoFirmware;
 impl Hardware for NoFirmware {
     fn reboot(&mut self) {}
     fn bootsel(&mut self) {}
+    fn trust(&self) -> Trust {
+        Trust::Confirmed
+    }
+    fn update_keep(&mut self) -> Result<(), &'static str> {
+        Ok(())
+    }
     fn update_begin(&mut self, _: u32) -> Result<(), &'static str> {
         Err("a pretend board has no firmware")
     }

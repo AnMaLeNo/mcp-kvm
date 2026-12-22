@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::Result;
 
 pub const LABEL: &str = "SELECTOR";
-/// What GRUB reads and writes: whether the last run went to its end. It is exactly this long.
+/// The note is exactly this long: GRUB reads and writes it too.
 const NOTE_SIZE: usize = 1024;
 
 /// The partition with this label, among those the kernel sees.
@@ -65,10 +65,41 @@ impl Mounted {
         Ok(Self { folder: folder.into() })
     }
 
-    /// Tells the loader that this run went to its end: it would not start the selector next time otherwise.
-    pub fn note_success(&self) -> Result<()> {
-        let note = self.folder.join(loader_folder(&self.folder)?).join("grubenv");
-        write_note(&note, false).map_err(|e| format!("{}: {e}", note.display()))
+    fn note(&self) -> Result<PathBuf> {
+        Ok(self.folder.join(loader_folder(&self.folder)?).join("grubenv"))
+    }
+
+    /// What the last run that went to its end has started.
+    pub fn last_start(&self) -> Option<Start> {
+        Start::read(&fs::read(self.note().ok()?).ok()?)
+    }
+
+    /// Tells the loader that this run went to its end: it would not start the selector next time otherwise. Tells the
+    /// next run what this one starts.
+    pub fn note_success(&self, start: &Start) -> Result<()> {
+        let note = self.note()?;
+        write_note(&note, Some(start)).map_err(|e| format!("{}: {e}", note.display()))
+    }
+}
+
+/// An entry of the firmware that was started, when, and how many times in a row it has come straight back here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    pub entry: u16,
+    /// In seconds since 1970.
+    pub at: u64,
+    pub times: u32,
+}
+
+impl Start {
+    fn read(note: &[u8]) -> Option<Self> {
+        let text = String::from_utf8_lossy(note);
+        let value = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+        Some(Self {
+            entry: u16::from_str_radix(value("entry")?, 16).ok()?,
+            at: value("at")?.parse().ok()?,
+            times: value("times")?.parse().ok()?,
+        })
     }
 }
 
@@ -104,9 +135,14 @@ fn loader_folder(partition: &Path) -> Result<PathBuf> {
     folders.into_iter().find(|folder| partition.join(folder).join("grubenv").exists()).ok_or_else(|| "no loader".into())
 }
 
-/// Writes GRUB's note. It is rewritten in place: GRUB itself writes to the same blocks of the disk.
-pub fn write_note(path: &Path, failed: bool) -> std::io::Result<()> {
-    let mut note = format!("# GRUB Environment Block\nfailed={}\n", u8::from(failed)).into_bytes();
+/// Writes the note of a run that went to its end; GRUB changes `failed` alone, before the next one. It is rewritten in
+/// place: GRUB itself writes to the same blocks of the disk.
+pub fn write_note(path: &Path, start: Option<&Start>) -> std::io::Result<()> {
+    let mut note = "# GRUB Environment Block\nfailed=0\n".to_owned();
+    if let Some(Start { entry, at, times }) = start {
+        note += &format!("entry={entry:04X}\nat={at}\ntimes={times}\n");
+    }
+    let mut note = note.into_bytes();
     note.resize(NOTE_SIZE, b'#');
     let mut file = File::options().write(true).create(true).truncate(false).open(path)?;
     file.write_all(&note)?;
@@ -141,11 +177,16 @@ mod tests {
     #[test]
     fn the_note_is_what_grub_expects() {
         let path = std::env::temp_dir().join(format!("boot-selector-note-{}", std::process::id()));
-        write_note(&path, true).unwrap();
-        write_note(&path, false).unwrap();
-        let note = fs::read(&path).unwrap();
+        let start = Start { entry: 0x1a, at: 1_766_400_000, times: 2 };
+        for (start, wanted) in
+            [(Some(&start), "failed=0\nentry=001A\nat=1766400000\ntimes=2\n#"), (None, "failed=0\n#")]
+        {
+            write_note(&path, start).unwrap();
+            let note = fs::read(&path).unwrap();
+            assert_eq!(note.len(), 1024);
+            assert!(String::from_utf8_lossy(&note).starts_with(&format!("# GRUB Environment Block\n{wanted}")));
+            assert_eq!(Start::read(&note).as_ref(), start);
+        }
         fs::remove_file(&path).unwrap();
-        assert_eq!(note.len(), 1024);
-        assert!(note.starts_with(b"# GRUB Environment Block\nfailed=0\n####"));
     }
 }

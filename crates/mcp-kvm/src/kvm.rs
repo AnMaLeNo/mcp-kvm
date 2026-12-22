@@ -55,6 +55,7 @@ impl Kvm {
     /// Carries out an action to its end. `abandoned` tells that nobody waits for
     /// the result any more, which cuts short what only looks at the screen.
     pub fn perform(&mut self, action: Action, abandoned: &dyn Fn() -> bool) -> Result<Outcome> {
+        self.hands.board.begin();
         // The screen as it is just before the action, if somebody has been looking.
         let before = self.hands.camera.latest().and_then(|frame| frame.data.gray(Detail::Eighth));
         let result = match action {
@@ -82,12 +83,17 @@ impl Kvm {
             Ok((text, false)) => Ok(text.into()),
             Ok((text, true)) => self.with_screen(text, before),
             Err(error) => {
-                // Whatever step failed, nothing stays held on the target.
-                if !matches!(error, Error::Invalid(_) | Error::NotTaken) {
-                    self.hands.release();
-                }
+                self.let_go_after(&error);
                 Err(error)
             }
+        }
+    }
+
+    /// Whatever step failed, nothing stays held on the target.
+    fn let_go_after(&mut self, error: &Error) {
+        // Nothing was sent in the first case, and the board has already done it in the second.
+        if !matches!(error, Error::Invalid(_) | Error::NotTaken) {
+            self.hands.release();
         }
     }
 
@@ -216,10 +222,12 @@ impl Kvm {
             hands.keys(KeyboardReport::default())?;
             hands.sync()
         };
-        match press(&mut self.hands) {
-            Ok(()) => {}
-            Err(Error::Stopping) => return Err(Error::Stopping),
-            Err(error) => return Ok(Err(format!("and Shift could not be pressed to wake it: {error}"))),
+        if let Err(error) = press(&mut self.hands) {
+            self.let_go_after(&error);
+            if error == Error::Stopping {
+                return Err(error);
+            }
+            return Ok(Err(format!("and Shift could not be pressed to wake it: {error}")));
         }
         for _ in 0..WAKE_LOOKS {
             self.hands.pause(Duration::from_secs(1))?;
@@ -388,7 +396,7 @@ impl Kvm {
         // there are moments when it takes nothing, and the board itself may restart.
         let tapping = ask.repeat > 1 && !interval.is_zero();
         let end = Instant::now() + (interval + hold) * ask.repeat + Duration::from_secs(5);
-        let (mut missed, mut last_error) = (0, None);
+        let (mut missed, mut failure) = (0, None);
         for i in 0..ask.repeat {
             if i > 0 {
                 self.hands.pause(interval)?;
@@ -397,16 +405,22 @@ impl Kvm {
                 missed += ask.repeat - i;
                 break;
             }
-            match self.press(report, hold, tapping) {
+            failure = match self.press(report, hold, tapping) {
                 Err(error @ (Error::Board(_) | Error::NotTaken)) if tapping => {
                     missed += 1;
-                    last_error = Some(error);
+                    Some(error)
                 }
-                other => other?,
-            }
+                other => {
+                    other?;
+                    None
+                }
+            };
         }
-        if let Some(error) = last_error.filter(|_| missed == ask.repeat) {
-            return Err(error);
+        if let Some(error) = failure {
+            if missed == ask.repeat {
+                return Err(error);
+            }
+            self.let_go_after(&error);
         }
         let times = if ask.repeat > 1 { format!(" x{}", ask.repeat) } else { String::new() };
         let note = if missed > 0 { format!(" The target did not take {missed} of them.") } else { String::new() };

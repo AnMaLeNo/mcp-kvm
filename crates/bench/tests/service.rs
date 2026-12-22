@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use kvm_bench::board::{Boards, Plugged};
 use kvm_bench::desktop::{Computing, Desktop, HEIGHT, WIDTH};
-use mcp_kvm::actions::Action;
+use mcp_kvm::actions::{Action, Flash};
 use mcp_kvm::capture::{self, Source};
 use mcp_kvm::client;
+use mcp_kvm::flash::Which;
 use mcp_kvm::link::LinkSpec;
 use mcp_kvm::machines::{Destination, Machines};
 use mcp_kvm::operator::Operator;
@@ -37,21 +38,34 @@ struct Machine {
 
 const ANY_PORT: &str = "127.0.0.1:0";
 
+/// What is plugged into a machine.
+#[derive(Clone, Copy, PartialEq)]
+enum Has {
+    Everything,
+    BoardOnly,
+    Nothing,
+}
+
 async fn machine(name: &str, address: &str, has_kvm: bool, peers: &[SocketAddr]) -> Machine {
+    machine_with(name, address, if has_kvm { Has::Everything } else { Has::Nothing }, peers).await
+}
+
+async fn machine_with(name: &str, address: &str, has: Has, peers: &[SocketAddr]) -> Machine {
     let desktop = Desktop::new(Computing::default());
-    let boards = has_kvm.then(|| Boards::default().plug(desktop.clone()));
+    let boards = (has != Has::Nothing).then(|| Boards::default().plug(desktop.clone()));
     let mut settings = Options::parse_from(["test", &format!("--capture-size={WIDTH}x{HEIGHT}")]).settings;
     let port = boards.as_ref().map_or("/nowhere/board".into(), |boards| boards.port.display().to_string());
     settings.link = LinkSpec::Serial(Some(port));
     let screen: Box<dyn Source> =
-        if has_kvm { Box::new(desktop.clone()) } else { capture::dongle("/nowhere/screen", 1920, 1080) };
+        if has == Has::Everything { Box::new(desktop.clone()) } else { capture::dongle("/nowhere/screen", 1920, 1080) };
 
     let listener = service::listen(address.parse().unwrap()).await.unwrap();
     let address = listener.local_addr().unwrap();
     let operator = Operator::with_source(&settings, screen);
     let machines = Machines::new(name.into(), operator.clone());
+    let peers = peers.iter().enumerate();
     let peers =
-        peers.iter().map(|at| Destination { host: "alias".into(), port: at.port(), without_ssh: true }).collect();
+        peers.map(|(i, at)| Destination { host: format!("alias-{i}"), port: at.port(), without_ssh: true }).collect();
     let (stop, stopped) = oneshot::channel();
     let service = Service { listener, operator, machines, peers };
     let running = tokio::spawn(service.run(async {
@@ -223,6 +237,59 @@ async fn with_several_kvms_one_must_be_named() {
     }
     pc.stop().await;
     pi.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn half_a_kvm_does_not_take_what_is_for_a_whole_one() {
+    // Nobody is there yet at the other end: this machine waits for it all the same.
+    let alone = machine_with("alone", ANY_PORT, Has::BoardOnly, &["127.0.0.1:1".parse().unwrap()]).await;
+    let ask = json!({ "text": "a", "screenshot": false });
+    let error = call(alone.address, "type_text", ask.clone()).await.unwrap_err();
+    assert!(error.contains("no machine has a usable KVM") && error.contains("alias-0: unreachable"), "{error}");
+    assert!(alone.desktop.state().keys.iter().all(|report| report.keys[0] == 0));
+    alone.stop().await;
+
+    let pi = machine("pi", ANY_PORT, true, &[]).await;
+    let pc = machine_with("pc", ANY_PORT, Has::BoardOnly, &[pi.address]).await;
+    until("they are linked", async || {
+        call(pc.address, "type_text", ask.clone()).await == Ok("[pi] Typed 1 character.".into())
+    })
+    .await;
+    // What is said to a board, or put in it, is for the one plugged in here.
+    let service = client::Service::find(pc.address).await.unwrap().unwrap();
+    let raw = |line: &str| Action::Raw(line.into());
+    assert_eq!(service.run(None, raw("!ping")).await.unwrap().text, "[pc] ok mcp-kvm-bridge 1.0.0");
+    let flash = Action::Flash(Flash { which: Which::Bridge, image: vec![0; 256] });
+    let error = service.run(None, flash).await.unwrap_err();
+    assert!(error.starts_with("pc: ") && error.contains("a pretend board has no firmware"), "{error}");
+    assert_eq!(service.run(Some("pi"), raw("!ping")).await.unwrap().text, "[pi] ok mcp-kvm-bridge 1.0.0");
+    pc.stop().await;
+    pi.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_machines_of_the_same_name_are_not_taken_for_one() {
+    let (one, other) = (machine("pi", ANY_PORT, true, &[]).await, machine("pi", ANY_PORT, true, &[]).await);
+    let pc = machine("pc", ANY_PORT, false, &[one.address, other.address]).await;
+    let click = async |machine: Option<&str>| {
+        call(pc.address, "click", json!({ "x": 1, "y": 1, "screenshot": false, "machine": machine })).await
+    };
+    until("it is noticed", async || {
+        let status = call(pc.address, "status", json!({ "machine": "pi" })).await;
+        status.is_err_and(|error| error.contains("two machines have this name"))
+    })
+    .await;
+    // For good: nobody can tell which one a click would go to.
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        assert!(click(Some("pi")).await.unwrap_err().contains("two machines have this name"));
+        assert!(click(None).await.unwrap_err().contains("no machine has a usable KVM"));
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(one.desktop.state().clicks.is_empty() && other.desktop.state().clicks.is_empty());
+    for machine in [pc, one, other] {
+        machine.stop().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

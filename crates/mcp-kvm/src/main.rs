@@ -57,8 +57,9 @@ enum Command {
     Act(Act),
     /// Send the boards a line of their protocol (docs/protocol.md)
     Raw {
-        #[command(flatten)]
-        on: On,
+        /// The machine the boards are plugged into [default: this one]
+        #[arg(long)]
+        machine: Option<String>,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         line: Vec<String>,
     },
@@ -66,8 +67,9 @@ enum Command {
     Flash {
         which: Which,
         file: PathBuf,
-        #[command(flatten)]
-        on: On,
+        /// The machine the board is plugged into, or whose bridge board leads to it [default: this one]
+        #[arg(long)]
+        machine: Option<String>,
     },
     /// Pass lines between this program's input and output and a board plugged in here: for a board used alone, whose
     /// serial port is on the target
@@ -205,13 +207,18 @@ impl Act {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,mcp_kvm=info".into());
     // The output belongs to the client of `stdio` and to the lines of `relay`.
     let log = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).without_time();
     log.with_ansi(std::io::stderr().is_terminal()).init();
-    match run(Cli::parse()).await {
+    let result = tokio::runtime::Runtime::new().map_err(|e| e.to_string()).and_then(|runtime| {
+        let result = runtime.block_on(run(Cli::parse()));
+        // Not to its end: a read of the standard input cannot be given up, and would hold the hardware meanwhile.
+        runtime.shutdown_background();
+        result
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("mcp-kvm: {why}");
@@ -221,20 +228,20 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    let Cli { command, settings, machine } = cli;
+    let Cli { command, settings, machine: this } = cli;
     match command {
-        Command::Serve => serve(&settings, machine).await,
-        Command::Stdio => stdio(&settings, machine).await,
+        Command::Serve => serve(&settings, this).await,
+        Command::Stdio => stdio(&settings, this).await,
         Command::Act(act) => {
             let (action, on, file) = act.split();
-            perform(&settings, machine, action, on, file.as_deref()).await
+            perform(&settings, this, action, on, file.as_deref()).await
         }
-        Command::Raw { on, line } => perform(&settings, machine, Action::Raw(line.join(" ")), on.machine, None).await,
-        Command::Flash { which, file, on } => {
+        Command::Raw { machine, line } => perform(&settings, this, Action::Raw(line.join(" ")), machine, None).await,
+        Command::Flash { which, file, machine } => {
             let content = std::fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
             let image = flash::firmware_of(&content).map_err(|e| e.to_string())?;
             eprintln!("sending {} KB, which takes about half a minute…", image.len().div_ceil(1024));
-            perform(&settings, machine, Action::Flash(Flash { which, image }), on.machine, None).await
+            perform(&settings, this, Action::Flash(Flash { which, image }), machine, None).await
         }
         Command::Relay => mcp_kvm::relay::run().map_err(|e| e.to_string()),
         #[cfg(target_os = "linux")]
@@ -345,8 +352,8 @@ mod tests {
         let (action, ..) = act("mcp-kvm key delete --repeat 60 --interval-seconds 0.5");
         assert!(matches!(action, Action::Key(Key { repeat: 60, screenshot: false, .. })), "{action:?}");
         let raw = Cli::try_parse_from(["mcp-kvm", "raw", "--machine", "pi", "m", "0", "-5", "3"]).unwrap().command;
-        let Command::Raw { on, line } = raw else { panic!("not a raw line") };
-        assert_eq!((on.machine.as_deref(), line.join(" ")), (Some("pi"), "m 0 -5 3".into()));
+        let Command::Raw { machine, line } = raw else { panic!("not a raw line") };
+        assert_eq!((machine.as_deref(), line.join(" ")), (Some("pi"), "m 0 -5 3".into()));
         let (action, ..) = act("mcp-kvm layout fr linux");
         assert!(matches!(action, Action::SetKeyboardLayout(SetKeyboardLayout { target_os: Some(_), .. })));
     }

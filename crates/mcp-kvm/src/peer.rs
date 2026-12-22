@@ -29,8 +29,8 @@ const SILENCE: Duration = Duration::from_secs(45);
 enum Message {
     Hello {
         version: u32,
-        /// Name of the machine; none for a command, which only asks.
-        name: Option<String>,
+        /// None for a command, which only asks.
+        machine: Option<Identity>,
     },
     Ask {
         id: u64,
@@ -45,6 +45,16 @@ enum Message {
         id: u64,
     },
     Beat,
+    /// The conversation is refused, for this reason.
+    Bye(String),
+}
+
+/// A machine, as its service presents itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub name: String,
+    /// Drawn when the service starts: tells apart two machines that were given the same name.
+    pub run: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,8 +94,8 @@ type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Answer, String>>>>>
 /// The means to ask the other side. Clones share the conversation.
 #[derive(Clone)]
 pub struct Peer {
-    /// Name of the other machine, if it is one.
-    pub name: Option<String>,
+    /// The other machine, if it is one.
+    pub machine: Option<Identity>,
     out: mpsc::Sender<Message>,
     waiting: Waiting,
     next: Arc<AtomicU64>,
@@ -107,6 +117,11 @@ impl Peer {
 
     pub fn is_open(&self) -> bool {
         !self.out.is_closed()
+    }
+
+    /// Ends the conversation, and tells the other side why.
+    pub async fn dismiss(&self, why: String) {
+        self.out.send(Message::Bye(why)).await.ok();
     }
 }
 
@@ -133,25 +148,28 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// lasts as long as that future runs, which ends with the reason.
 pub async fn open<A: Answering>(
     stream: impl AsyncRead + AsyncWrite + Send + 'static,
-    name: Option<String>,
+    machine: Option<Identity>,
     answering: Arc<A>,
 ) -> Result<(Peer, impl Future<Output = String> + Send), String> {
     let (read, mut write) = tokio::io::split(stream);
     let mut lines = Lines(BufReader::new(read));
     let greet = async {
-        send(&mut write, &Message::Hello { version: VERSION, name }).await?;
+        send(&mut write, &Message::Hello { version: VERSION, machine }).await?;
         match lines.next().await? {
-            Message::Hello { version: VERSION, name } => Ok(name),
+            Message::Hello { version: VERSION, machine } => Ok(machine),
             Message::Hello { .. } => Err("it runs another version of mcp-kvm: update both".to_owned()),
             _ => Err("it did not introduce itself".to_owned()),
         }
     };
-    let name = timeout(Duration::from_secs(15), greet).await.map_err(|_| "no answer".to_owned())??;
+    let machine = timeout(Duration::from_secs(15), greet).await.map_err(|_| "no answer".to_owned())??;
 
-    let (out, mut queue) = mpsc::channel::<Message>(64);
-    let peer = Peer { name, out: out.clone(), waiting: Waiting::default(), next: Arc::default() };
-    let waiting = peer.waiting.clone();
+    let (out, queue) = mpsc::channel::<Message>(64);
+    let peer = Peer { machine, out: out.clone(), waiting: Waiting::default(), next: Arc::default() };
+    let waiting = AnswersDue(peer.waiting.clone());
     let talk = async move {
+        // They go in the reverse order: nobody can ask any more when those who wait are told.
+        let waiting = waiting;
+        let mut queue = queue;
         // Ends when the queue does, or when the stream breaks.
         let writing = async {
             loop {
@@ -160,10 +178,13 @@ pub async fn open<A: Answering>(
                 if let Err(e) = send(&mut write, &message).await {
                     return e;
                 }
+                if let Message::Bye(why) = message {
+                    return why;
+                }
             }
         };
         let reading = async {
-            let mut under_way: HashMap<u64, AbortHandle> = HashMap::new();
+            let mut under_way = UnderWay::default();
             loop {
                 let message = match timeout(SILENCE, lines.next()).await {
                     Ok(Ok(message)) => message,
@@ -172,38 +193,58 @@ pub async fn open<A: Answering>(
                 };
                 match message {
                     Message::Ask { id, ask } => {
-                        under_way.retain(|_, task| !task.is_finished());
+                        under_way.0.retain(|_, task| !task.is_finished());
                         let (answering, out) = (answering.clone(), out.clone());
                         let task = tokio::spawn(async move {
                             let answer = answering.answer(ask).await;
                             out.send(Message::Answer { id, answer }).await.ok();
                         });
-                        under_way.insert(id, task.abort_handle());
+                        under_way.0.insert(id, task.abort_handle());
                     }
                     Message::Answer { id, answer } => {
-                        if let Some(sender) = lock(&waiting).remove(&id) {
+                        if let Some(sender) = lock(&waiting.0).remove(&id) {
                             sender.send(answer).ok();
                         }
                     }
                     Message::Forget { id } => {
-                        if let Some(task) = under_way.remove(&id) {
+                        if let Some(task) = under_way.0.remove(&id) {
                             task.abort();
                         }
                     }
+                    Message::Bye(why) => return why,
                     Message::Beat | Message::Hello { .. } => {}
                 }
             }
         };
-        let end = tokio::select! {
+        tokio::select! {
             end = writing => end,
             end = reading => end,
-        };
-        // Whoever still waits learns that no answer will come, and nobody can ask any more.
-        queue.close();
-        lock(&waiting).clear();
-        end
+        }
     };
     Ok((peer, talk))
+}
+
+/// The answers expected from the other side. Once the conversation has ended, whoever still waits learns that none will
+/// come.
+struct AnswersDue(Waiting);
+
+impl Drop for AnswersDue {
+    fn drop(&mut self) {
+        lock(&self.0).clear();
+    }
+}
+
+/// The questions of the other side being answered. Nobody is there for the answers once the conversation has ended:
+/// what has not begun by then is not to be done.
+#[derive(Default)]
+struct UnderWay(HashMap<u64, AbortHandle>);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        for task in self.0.values() {
+            task.abort();
+        }
+    }
 }
 
 async fn send(write: &mut (impl AsyncWrite + Unpin), message: &Message) -> Result<(), String> {
@@ -260,7 +301,8 @@ mod tests {
         let (left, right) = tokio::io::duplex(1000);
         let dropped = Arc::new(Notify::new());
         let echo = |name| Arc::new(Echo { name, dropped: dropped.clone() });
-        let (a, b) = tokio::join!(open(left, Some("a".into()), echo("a")), open(right, None, echo("b")));
+        let machine = Identity { name: "a".into(), run: 1 };
+        let (a, b) = tokio::join!(open(left, Some(machine), echo("a")), open(right, None, echo("b")));
         let ((to_b, talk_a), (to_a, talk_b)) = (a.unwrap(), b.unwrap());
         tokio::spawn(talk_a);
         tokio::spawn(talk_b);
@@ -270,7 +312,7 @@ mod tests {
     #[tokio::test]
     async fn both_sides_may_ask() {
         let (to_a, to_b, _) = pair().await;
-        assert_eq!((to_a.name.as_deref(), to_b.name.as_deref()), (Some("a"), None));
+        assert_eq!((to_a.machine.as_ref().map(|a| a.name.as_str()), &to_b.machine), (Some("a"), &None));
         let (from_a, from_b) = tokio::join!(to_a.ask(Ask::Missing), to_b.ask(Ask::Missing));
         assert!(matches!(from_a, Ok(Answer::Missing(who)) if who == ["a"]));
         assert!(matches!(from_b, Ok(Answer::Missing(who)) if who == ["b"]));
@@ -285,6 +327,33 @@ mod tests {
         assert!(timeout(Duration::from_millis(50), asked).await.is_err());
         timeout(Duration::from_secs(2), dropped.notified()).await.expect("the other side drops it");
         assert!(to_a.ask(Ask::Missing).await.is_ok(), "the conversation goes on");
+    }
+
+    #[tokio::test]
+    async fn what_nobody_waits_for_any_more_is_not_done() {
+        let (left, right) = tokio::io::duplex(1000);
+        let dropped = Arc::new(Notify::new());
+        let echo = Arc::new(Echo { name: "a", dropped: dropped.clone() });
+        let (a, b) = tokio::join!(open(left, None, echo.clone()), open(right, None, echo));
+        let ((to_b, talk_a), (_to_a, talk_b)) = (a.unwrap(), b.unwrap());
+        let this_side = tokio::spawn(talk_a);
+        tokio::spawn(talk_b);
+        let asked = tokio::spawn(async move { to_b.ask(Ask::Perform(Action::Status)).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The terminal is closed, or the link breaks.
+        this_side.abort();
+        timeout(Duration::from_secs(2), dropped.notified()).await.expect("the other side drops it");
+        assert_eq!(asked.await.unwrap().err(), Some(Failure::Broken));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_says_why() {
+        let (left, right) = tokio::io::duplex(1000);
+        let echo = Arc::new(Echo { name: "a", dropped: Arc::default() });
+        let (a, b) = tokio::join!(open(left, None, echo.clone()), open(right, None, echo));
+        let ((to_b, talk_a), (_to_a, talk_b)) = (a.unwrap(), b.unwrap());
+        to_b.dismiss("not you".into()).await;
+        assert_eq!(tokio::join!(talk_a, talk_b), ("not you".into(), "not you".into()));
     }
 
     #[tokio::test]

@@ -14,7 +14,7 @@
 //! measures how far one count of the relative mouse goes, and removes the error
 //! that remains before a click.
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use kvm_protocol::command::Command;
@@ -85,9 +85,10 @@ pub struct Pointer {
     mouse: Option<Mouse>,
     /// The cursor was found on the screen, where it was sent.
     seen: bool,
-    /// What the target's count of USB set-ups was when the mouse was chosen: it
-    /// changes when the target restarts, or when its firmware hands over.
-    chosen_for: Option<u32>,
+    /// What the target's count of USB set-ups was when the mouse was chosen, and when
+    /// that was: the count changes when the target restarts, or when its firmware
+    /// hands over, and starts again from nothing with a board that lost its power.
+    chosen_for: Option<(u32, Instant)>,
     /// For the report of the last action.
     just_chosen: bool,
     corrections: u32,
@@ -113,13 +114,14 @@ impl Pointer {
 
     /// Moves the cursor to a point, with no button held.
     pub fn go(&mut self, hands: &mut Hands, x: i32, y: i32) -> Result<()> {
-        let configurations = hands.info(|info| info.configurations)?;
-        self.just_chosen = self.mouse.is_none() || self.chosen_for != Some(configurations);
+        let (configurations, age) = hands.info(|info| (info.configurations, Duration::from_millis(info.uptime_ms)))?;
+        let is_same = self.chosen_for.is_some_and(|(count, at)| count == configurations && age >= at.elapsed());
+        self.just_chosen = self.mouse.is_none() || !is_same;
         self.corrections = 0;
         self.drag = None;
         if self.just_chosen {
             self.mouse = None;
-            self.chosen_for = Some(configurations);
+            self.chosen_for = Some((configurations, Instant::now()));
             self.mouse = Some(self.choose(hands, x, y)?);
         }
         match self.mouse {

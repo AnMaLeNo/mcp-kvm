@@ -36,8 +36,8 @@ pub enum Error {
     Board(String),
     /// The board works, and the target takes nothing from it.
     #[error(
-        "the target takes no keyboard or mouse input: it is off, asleep, or restarting. Nothing more was sent, and \
-         nothing is held"
+        "the target takes no keyboard or mouse input: it is off, asleep, or restarting. What it had not taken is \
+         dropped, and nothing is held"
     )]
     NotTaken,
     #[error("{0}")]
