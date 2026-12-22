@@ -24,6 +24,8 @@ Il ne monte jamais les disques des autres systèmes.
 | Situation | Comportement |
 |---|---|
 | Pas de réseau, broker muet, aucun souhait, souhait inconnu | démarre le système de repli (`fallback`) et le dit dans son compte rendu |
+| Le système voulu ne démarre pas : trois fois de suite, le BIOS revient au sélecteur en moins d'une minute | de même ; si c'est le système de repli, rend la main au BIOS, qui lance l'entrée suivante de son ordre |
+| Le noyau ou l'image manque, ou sa signature est refusée | GRUB rend la main au BIOS, de même |
 | Broker lent ou introuvable au premier essai | recommence jusqu'à `patience_seconds` (30 s par défaut) |
 | Réglages de la partition illisibles | prend ceux de l'image, et le dit dans son journal |
 | Le sélecteur n'est pas allé au bout (plantage, coupure, plus de 100 s) | au démarrage suivant, son GRUB rend la main au BIOS, qui lance l'entrée suivante de son ordre ; le sélecteur réessaie la fois d'après |
@@ -69,6 +71,6 @@ L'image contient le mot de passe du Wi-Fi.
 
 ## État des essais
 
-Essayé en entier dans une machine virtuelle avec Secure Boot, de l'installation au lancement du bon système : souhait suivi, inconnu ou absent, broker muet, pas de réseau, réglages illisibles, passage précédent interrompu ; en filaire, et en Wi-Fi (WPA2 et WPA3) avec des radios simulées par le noyau. Le souhait y est lu environ 1,2 s après le lancement du noyau en filaire.
+Essayé en entier dans une machine virtuelle avec Secure Boot, de l'installation au lancement du bon système : souhait suivi, inconnu ou absent, broker muet, pas de réseau, réglages illisibles, passage précédent interrompu, système voulu ou de repli qui ne démarre pas, noyau ou image absents, noyau altéré ; en filaire, et en Wi-Fi (WPA2 et WPA3) avec des radios simulées par le noyau. Le souhait y est lu environ 1,2 s après le lancement du noyau en filaire.
 
 Pas encore installé sur le PC, où tourne la version d'avant (scripts shell). Avec elle : souhait lu 7,8 s après le lancement du noyau par le Wi-Fi, et 57 s de l'ordre de redémarrage au système voulu, contre une trentaine sans sélecteur (second passage par l'écran du BIOS).

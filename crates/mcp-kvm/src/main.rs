@@ -240,7 +240,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         Command::Flash { which, file, machine } => {
             let content = std::fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
             let image = flash::firmware_of(&content).map_err(|e| e.to_string())?;
-            eprintln!("sending {} KB, which takes about half a minute…", image.len().div_ceil(1024));
+            eprintln!("sending {} KB, a dozen seconds at most…", image.len().div_ceil(1024));
             perform(&settings, this, Action::Flash(Flash { which, image }), machine, None).await
         }
         Command::Relay => mcp_kvm::relay::run().map_err(|e| e.to_string()),

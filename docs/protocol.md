@@ -18,9 +18,9 @@ Le fil n'a ni parité ni contrôle : un caractère abîmé y est possible, et `t
 - la somme est un CRC-16/CCITT-FALSE de tout ce qui précède `*`, `#` compris ;
 - la réponse est une trame du même numéro.
 
-Une carte ne refait pas une commande dont elle vient de traiter le numéro : elle redonne la même réponse. Une commande dont la réponse s'est perdue peut ainsi être renvoyée sans rien taper deux fois. Une ligne abîmée reçoit `err damaged`, sans numéro. Un `sync` renvoyé pendant qu'il attend encore reçoit `wait`.
+Une carte ne refait pas une commande dont elle vient de traiter le numéro : elle redonne la même réponse. Une commande dont la réponse s'est perdue peut ainsi être renvoyée sans rien taper deux fois. Une ligne qui commence ou finit comme une trame sans en être une reçoit `err damaged`, sans numéro. Un `sync` renvoyé pendant qu'il attend encore reçoit `wait`.
 
-Une ligne sans `#` est prise comme elle est : les cartes restent utilisables à la main, depuis un terminal série. Les cartes d'avant la version 1.0 ne connaissent que cette forme ; le serveur s'en aperçoit à leur réponse, `err unknown command`.
+Une autre ligne est prise comme elle est : les cartes restent utilisables à la main, depuis un terminal série. Les cartes d'avant la version 1.0 ne connaissent que cette forme et répondent `err unknown command` à une trame. Comme une ligne abîmée peut recevoir la même réponse, le serveur ne conclut qu'après leur avoir demandé leur version sans trame.
 
 Les commandes `!` vont toujours sans trame : elles ne passent que par l'USB, qui a ses propres contrôles.
 
@@ -38,7 +38,7 @@ Les rapports clavier et souris sont mis en file et remis un par un, dans l'ordre
 | `m boutons dx dy` | Souris relative : déplacements de -127 à 127 |
 | `w dy [dx]` | Molettes, de -127 à 127. `dy` positif va vers le haut, `dx` positif vers la droite |
 | `r` | Relâche ce qui est tenu, sans bouger le curseur |
-| `sync` | Répond quand la cible a tout pris. `err timeout` si elle n'a rien pris pendant 5 s : la file est vidée et tout est relâché. Il n'y a pas de limite en tout : un chargeur de démarrage peut ne prendre qu'une frappe toutes les 130 ms |
+| `sync` | Répond `ok up=<ms>` quand la cible a tout pris. `err timeout` si elle n'a rien pris pendant 5 s, ou si elle a redémarré avant d'avoir tout pris : le reste est oublié, y compris le rapport déjà confié à l'USB, et tout est relâché. Il n'y a pas de limite en tout : un chargeur de démarrage peut ne prendre qu'une frappe toutes les 130 ms. `up` est l'âge de la carte : si elle a démarré après le début de l'envoi, elle n'a pas reçu ce qui précède |
 | `echo <texte>` | Renvoie le texte, pour éprouver la liaison |
 | `fw …` | Nouveau firmware, voir plus bas |
 | `reboot`, `bootsel` | Redémarre sur le firmware, ou dans le chargeur USB de la puce (disque `RPI-RP2`) |
@@ -64,8 +64,9 @@ Une touche ou un bouton tenu est relâché de lui-même après 10 s sans command
 | `fw begin <taille> <crc32>` | Annonce une image : taille en décimal, somme en hexadécimal |
 | `fw data <position> <octets>` | Un morceau, en hexadécimal : 256 octets au plus, dans l'ordre. Le dernier reçu peut être renvoyé |
 | `fw end` | Vérifie l'image entière, l'installe et redémarre |
+| `fw keep` | Garde le firmware à l'essai. Le serveur l'envoie une fois qu'il l'a entendu répondre |
 
-La mémoire flash est partagée entre un chargeur ([firmware/boot](../firmware/boot)), qui ne change jamais, et deux places de 96 Ko : celle du firmware et une de réserve, où le nouveau est reçu. Au redémarrage, le chargeur échange les deux. Le nouveau est à l'essai : il est gardé dès qu'il a compris une commande. S'il ne démarre pas, se fige, ou n'entend rien pendant une minute, le chargeur refait l'échange en sens inverse.
+La mémoire flash est partagée entre un chargeur ([firmware/boot](../firmware/boot)), qui ne change jamais, et deux places de 96 Ko : celle du firmware et une de réserve, où le nouveau est reçu. Au redémarrage, le chargeur échange les deux. Le nouveau est à l'essai tant qu'il n'a pas reçu `fw keep`, qui prouve qu'il entend et qu'on l'entend. S'il ne démarre pas, se fige, ou ne le reçoit pas dans la minute, le chargeur refait l'échange en sens inverse.
 
 ## Reprise sans toucher aux cartes
 

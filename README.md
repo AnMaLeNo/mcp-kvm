@@ -80,7 +80,9 @@ mcp-kvm flash target target/firmware/target.uf2
 mcp-kvm flash bridge target/firmware/bridge.uf2
 ```
 
-La carte vérifie ce qu'elle a reçu, redémarre, et son chargeur échange les deux versions. La nouvelle est à l'essai jusqu'à la première commande qu'elle comprend. Si elle ne démarre pas, se fige, ou si personne n'arrive à lui parler en une minute, l'ancienne revient d'elle-même. Une coupure de courant pendant l'échange ne casse rien : il reprend au démarrage suivant.
+La carte vérifie ce qu'elle a reçu, redémarre, et son chargeur échange les deux versions. La nouvelle est à l'essai jusqu'à ce que le serveur, l'ayant entendue répondre, la garde. Si elle ne démarre pas, se fige, ou si personne n'arrive à lui parler en une minute, l'ancienne revient d'elle-même. Une coupure de courant pendant l'échange ne casse rien : il reprend au démarrage suivant.
+
+`flash` et `raw` visent les cartes de cette machine ; `--machine` en désigne une autre.
 
 Le serveur parle aussi aux cartes d'avant la version 1.0 ; il faut seulement les flasher à la main une dernière fois pour passer à celle-ci.
 
@@ -136,6 +138,7 @@ L'autre n'a rien à régler, et la liaison sert dans les deux sens. Elle passe p
 
 - Chaque outil prend un argument `machine`. Sans lui, l'appel va à la seule machine dont le matériel est branché ; s'il y en a plusieurs, l'outil refuse et les nomme.
 - `machine` désigne la machine qui porte le KVM, pas l'ordinateur piloté : le serveur ne sait pas où vont les câbles, seul l'écran le montre.
+- Une machine porte son nom d'hôte, ou celui que donne `KVM_NAME`. Deux machines du même nom ne servent ni l'une ni l'autre : on ne saurait pas chez laquelle irait une frappe.
 - La machine se choisit à chaque appel et n'est jamais retenue : le service est partagé entre des sessions qu'il ne distingue pas, et un choix retenu enverrait les frappes de l'une à l'ordinateur choisi par l'autre.
 - Un appel dont la liaison casse en route n'est pas refait : il a pu être exécuté. L'erreur le dit.
 
