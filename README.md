@@ -73,7 +73,7 @@ Cela demande [rustup](https://rustup.rs), qui installe de lui-même le compilate
 
 **La première fois**, brancher la carte sur un ordinateur en tenant son bouton BOOT, et copier son fichier `.uf2` sur le disque `RPI-RP2` qui apparaît.
 
-**Ensuite**, plus besoin d'y toucher : le nouveau firmware passe par le même chemin que les commandes, fil compris, sans rien demander à la cible.
+**Ensuite**, plus besoin d'y toucher : le nouveau firmware passe par le même chemin que les commandes, fil compris, sans rien demander à la cible (`mcp-kvm` désigne ici `target/release/mcp-kvm`).
 
 ```sh
 mcp-kvm flash target target/firmware/target.uf2
@@ -148,7 +148,7 @@ mcp-kvm screenshot ecran.jpg
 mcp-kvm click 640 360 --shot apres.jpg
 mcp-kvm type 'bonjour' --machine pi
 mcp-kvm status
-mcp-kvm raw info            # une ligne du protocole des cartes
+mcp-kvm raw info             # une ligne du protocole des cartes
 mcp-kvm --help
 ```
 
