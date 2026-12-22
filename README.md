@@ -192,12 +192,11 @@ xtask/            ce que cargo ne fabrique pas seul : `cargo xtask firmware`, `c
 
 | Partie | Vérifiée comment |
 |---|---|
-| Serveur et service | sur le banc d'essai, et aux commandes de l'installateur français de Windows 11 dans une machine virtuelle : les deux souris, la molette, le glisser, une console en AZERTY |
-| Liaison entre machines | sur le banc d'essai, et par SSH entre un PC et un Raspberry Pi, avec des cartes émulées |
+| Serveur et service | en production sur un PC et un Raspberry Pi, avec un Mac pour cible (image, touche, pointeur) et des cartes d'avant la version 1.0 ; sur le banc d'essai, et aux commandes de l'installateur français de Windows 11 dans une machine virtuelle : les deux souris, la molette, le glisser, une console en AZERTY |
+| Liaison entre machines | en production, par SSH, entre un PC et un Raspberry Pi ; et sur le banc d'essai |
 | Tables de clavier | comparées caractère par caractère à Unicode CLDR (Windows, Mac) et à libxkbcommon (Linux) |
-| Firmwares et leur mise à jour | dans un émulateur de RP2040, deux puces reliées par leur fil, seules et mêlées aux anciens firmwares |
+| Firmwares et leur mise à jour | dans un émulateur de RP2040, deux puces reliées par leur fil, seules et mêlées aux anciens firmwares ; pas encore sur de vraies cartes |
 | Sélecteur de démarrage | dans une machine virtuelle avec Secure Boot, en filaire et en Wi-Fi |
-| Matériel | port série des vraies cartes (avec leurs anciens firmwares) et capture d'un vrai adaptateur, en lecture seule, sur un Raspberry Pi |
 | Capture sur macOS | compilée, pas encore essayée sur un Mac |
 
 La version d'avant (Python et C), dont celle-ci reprend le protocole et la façon de trouver le curseur, a piloté Windows 10 et 11, Ubuntu, Debian, GRUB et un BIOS MSI.

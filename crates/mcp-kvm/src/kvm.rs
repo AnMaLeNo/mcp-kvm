@@ -548,6 +548,10 @@ impl Kvm {
     /// For a board that a previous server may have left with something held. Does
     /// not touch the absolute pointer: setting it moves the target's cursor.
     pub fn arrive(&mut self) {
+        // Any input would wake up a target that sleeps.
+        if !self.hands.info(|info| info.mounted && !info.suspended).unwrap_or(false) {
+            return;
+        }
         let release = [Command::Keys(KeyboardReport::default()), Command::Mouse { buttons: 0, dx: 0, dy: 0 }];
         for command in release {
             if self.hands.board.command(&command).is_err() {

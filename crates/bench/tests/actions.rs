@@ -462,6 +462,7 @@ fn a_text_cut_by_a_restart_is_not_said_to_be_typed() {
 struct Failing {
     said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     failed: bool,
+    suspended: bool,
 }
 
 impl mcp_kvm::link::Channel for Failing {
@@ -482,6 +483,7 @@ impl mcp_kvm::link::Channel for Failing {
 
     fn receive(&mut self, _: Duration) -> Result<Option<String>> {
         let answer = match self.said.lock().unwrap().last().map(String::as_str) {
+            Some("info") if self.suspended => "ok ver=0.5.0 mounted=1 suspended=1 enum=1 boot=00 leds=00 up=1000",
             Some("info") => "ok ver=0.5.0 mounted=1 suspended=0 enum=1 boot=00 leds=00 up=1000",
             Some(line) if line.starts_with('#') => "err unknown command",
             _ => "ok",
@@ -490,17 +492,35 @@ impl mcp_kvm::link::Channel for Failing {
     }
 }
 
+impl Failing {
+    /// A server that has just started with this board, and what it says to it.
+    fn plug(suspended: bool) -> (Kvm, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let said = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let settings = Options::parse_from(["test"]).settings;
+        let board = Board::new(Box::new(Self { said: said.clone(), failed: false, suspended }));
+        let camera = Camera::new(Box::new(Desktop::new(Computing::default())));
+        (Kvm::new(board, camera, &settings, Stop::default()), said)
+    }
+}
+
 #[test]
 fn a_key_tapped_does_not_stay_down_when_the_link_fails() {
-    let said = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
-    let settings = Options::parse_from(["test"]).settings;
-    let board = Board::new(Box::new(Failing { said: said.clone(), failed: false }));
-    let camera = Camera::new(Box::new(Desktop::new(Computing::default())));
-    let mut kvm = Kvm::new(board, camera, &settings, Stop::default());
+    let (mut kvm, said) = Failing::plug(false);
     let tap = Key { repeat: 4, interval_seconds: 0.01, ..key("delete") };
     let outcome = kvm.perform(Action::Key(tap), &|| false).unwrap();
     assert!(outcome.text.contains("did not take 1 of them"), "{}", outcome.text);
     assert_eq!(said.lock().unwrap().last().map(String::as_str), Some("r"), "{:?}", said.lock().unwrap());
+}
+
+#[test]
+fn a_server_that_starts_lets_go_of_everything_but_wakes_nobody_up() {
+    for (suspended, expected) in [(false, ["k", "m 0 0 0"].as_slice()), (true, &[])] {
+        let (mut kvm, said) = Failing::plug(suspended);
+        kvm.arrive();
+        let said = said.lock().unwrap();
+        let input: Vec<&str> = said.iter().map(String::as_str).filter(|line| line.starts_with(['k', 'm'])).collect();
+        assert_eq!(input, expected, "asleep: {suspended}");
+    }
 }
 
 #[test]
