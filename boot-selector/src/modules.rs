@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use crate::Result;
 
-/// What a kernel says of its modules, in /lib/modules/<version>.
+/// What a kernel says of its modules, in `/lib/modules/<version>`.
 pub struct Index {
     folder: PathBuf,
     /// Name of each module, its file, and the files it needs, the closest first.

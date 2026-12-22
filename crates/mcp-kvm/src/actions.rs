@@ -11,6 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use clap::{Args, ValueEnum};
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::flash::Which;
@@ -255,7 +256,7 @@ pub struct SetKeyboardLayout {
     pub layout: LayoutName,
     /// The system the target runs, if it is not the one shown by `status`. "other" is a firmware setup, a boot
     /// loader, an installer, or any other system
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "none_if_empty")]
     #[arg(value_enum)]
     pub target_os: Option<TargetOs>,
 }
@@ -333,6 +334,13 @@ fn pixels<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
     inside.then(|| value.round() as i32).ok_or_else(|| serde::de::Error::custom("not a number of pixels"))
 }
 
+/// An agent may fill in what it could leave out.
+fn none_if_empty<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let value = value.filter(|value| value.as_str().is_none_or(|text| !text.trim().is_empty()));
+    value.map(|value| serde_json::from_value(value).map_err(serde::de::Error::custom)).transpose()
+}
+
 fn one() -> u32 {
     1
 }
@@ -356,8 +364,18 @@ mod tests {
         assert_eq!((click.x, click.y, click.button, click.count), (640, 12, Button::Left, 1));
         assert!(click.screenshot && click.modifiers.is_empty());
         assert!(serde_json::from_value::<Click>(json!({"x": 1, "y": 1, "button": "wheel"})).is_err());
-        let layout: SetKeyboardLayout = serde_json::from_value(json!({"layout": "fr"})).unwrap();
-        assert_eq!(layout, SetKeyboardLayout { layout: LayoutName::Fr, target_os: None });
+        let layout = |value| serde_json::from_value::<SetKeyboardLayout>(value);
+        let french = |target_os| SetKeyboardLayout { layout: LayoutName::Fr, target_os };
+        for empty in [
+            json!({"layout": "fr"}),
+            json!({"layout": "fr", "target_os": ""}),
+            json!({"layout": "fr", "target_os": null}),
+        ] {
+            assert_eq!(layout(empty).unwrap(), french(None));
+        }
+        assert_eq!(layout(json!({"layout": "fr", "target_os": "linux"})).unwrap(), french(Some(TargetOs::Linux)));
+        let error = layout(json!({"layout": "fr", "target_os": "beos"})).unwrap_err().to_string();
+        assert!(error.contains("beos") && error.contains("macos"), "{error}");
     }
 
     #[test]

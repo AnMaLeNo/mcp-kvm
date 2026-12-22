@@ -2,7 +2,7 @@
 //! would: its screen comes from its HDMI output, its keyboard and mouse are USB.
 //!
 //! From the hardware up: [`link`] speaks to the boards and [`capture`] reads the
-//! screen; [`hands`] puts both on one clock, for [`pointer`] and [`keyboard`]; [`kvm`]
+//! screen; [`hands`] puts both on one clock, for [`mod@pointer`] and [`keyboard`]; [`kvm`]
 //! carries out the [`actions`]. An [`operator`] does them one at a time,
 //! [`machines`] sends each to the right machine, and [`mcp`] is what agents see of it.
 pub mod actions;
