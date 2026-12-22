@@ -12,4 +12,4 @@ PORT="${2:-8931}"
 exec ssh -T -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ExitOnForwardFailure=yes \
     -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
     -L "127.0.0.1:$PORT:127.0.0.1:8930" -R "127.0.0.1:$PORT:127.0.0.1:8930" \
-    "$MACHINE" 'while read -r -t 50 _; do :; done; kill "$PPID"' < <(while sleep 15; do echo; done)
+    "$MACHINE" 'while read -r -t 50 _; do :; done; kill "$PPID"' < <(while sleep 15 && echo 2>/dev/null; do :; done)
