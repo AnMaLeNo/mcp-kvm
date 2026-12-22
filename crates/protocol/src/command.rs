@@ -9,7 +9,7 @@ use heapless::Vec;
 use crate::hid::{KeyboardReport, POINTER_MAX};
 
 /// Keystrokes in one `t` line.
-pub const STROKES_MAX: usize = 160;
+pub const STROKES_MAX: usize = 128;
 /// Bytes of a firmware image in one `fw data` line.
 pub const CHUNK: usize = 256;
 /// `err` reason when the target takes no input: nothing listens, or it is asleep.

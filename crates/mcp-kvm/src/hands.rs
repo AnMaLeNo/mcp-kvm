@@ -41,11 +41,13 @@ pub struct Hands {
     pub stop: Stop,
     /// When the target took the last input.
     last_input: Instant,
+    /// Something may be held on the target.
+    touched: bool,
 }
 
 impl Hands {
     pub fn new(board: Board, camera: Camera, screen: (i32, i32), stop: Stop) -> Self {
-        Self { board, camera, screen, stop, last_input: Instant::now() }
+        Self { board, camera, screen, stop, last_input: Instant::now(), touched: false }
     }
 
     pub fn last_input(&self) -> Instant {
@@ -56,6 +58,8 @@ impl Hands {
         if self.stop.is_asked() {
             return Err(Error::Stopping);
         }
+        // Even if it fails: it may have been carried out, and its answer lost.
+        self.touched = true;
         self.board.command(&command).map(|_| ())
     }
 
@@ -74,10 +78,13 @@ impl Hands {
         result
     }
 
-    /// Lets go of everything, whatever happened before. For the way out of an action that failed.
+    /// Lets go of everything, whatever happened before. Does nothing on a target that was not touched since: boards
+    /// of before version 1 move its cursor when told to let go.
     pub fn release(&mut self) {
-        self.board.command(&Command::Release).ok();
-        self.last_input = Instant::now();
+        if self.touched {
+            self.touched = self.board.command(&Command::Release).is_err();
+            self.last_input = Instant::now();
+        }
     }
 
     /// Does nothing for a while; what is held stays held.

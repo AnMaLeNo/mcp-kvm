@@ -526,7 +526,7 @@ impl Kvm {
     pub fn arrive(&mut self) {
         let release = [Command::Keys(KeyboardReport::default()), Command::Mouse { buttons: 0, dx: 0, dy: 0 }];
         for command in release {
-            if self.hands.send(command).is_err() {
+            if self.hands.board.command(&command).is_err() {
                 break;
             }
         }
