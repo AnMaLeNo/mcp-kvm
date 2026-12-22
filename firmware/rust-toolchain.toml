@@ -1,0 +1,4 @@
+# With rustup, this fetches what the RP2040 needs. Without it, `rustup target add thumbv6m-none-eabi`.
+[toolchain]
+channel = "stable"
+targets = ["thumbv6m-none-eabi"]

@@ -1,0 +1,14 @@
+[package]
+name = "kvm-boot"
+description = "Loader of the mcp-kvm boards: installs a new firmware, and takes it back if it does not answer"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+cortex-m.workspace = true
+cortex-m-rt.workspace = true
+embassy-boot-rp.workspace = true
+embassy-rp.workspace = true
+embassy-sync.workspace = true
+embassy-time.workspace = true

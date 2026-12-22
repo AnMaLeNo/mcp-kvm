@@ -1,0 +1,16 @@
+[package]
+name = "boot-selector"
+description = "Starts first at every power-on, asks a MQTT broker which system is wanted, and has the firmware start it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+libc = "0.2"
+ruzstd = { version = "0.8", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+socket2 = { version = "0.6", features = ["all"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }

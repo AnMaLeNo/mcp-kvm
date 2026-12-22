@@ -1,0 +1,10 @@
+[package]
+name = "kvm-protocol"
+description = "What the mcp-kvm server and its two boards say to each other, and how the target board behaves"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+heapless = "0.9"
