@@ -192,10 +192,10 @@ xtask/            ce que cargo ne fabrique pas seul : `cargo xtask firmware`, `c
 
 | Partie | Vérifiée comment |
 |---|---|
-| Serveur et service | en production sur un PC et un Raspberry Pi, avec un Mac pour cible (image, touche, pointeur) et des cartes d'avant la version 1.0 ; sur le banc d'essai, et aux commandes de l'installateur français de Windows 11 dans une machine virtuelle : les deux souris, la molette, le glisser, une console en AZERTY |
+| Serveur et service | en production sur un PC et un Raspberry Pi, avec un Mac pour cible (image, touche, pointeur) ; sur le banc d'essai, et aux commandes de l'installateur français de Windows 11 dans une machine virtuelle : les deux souris, la molette, le glisser, une console en AZERTY |
 | Liaison entre machines | en production, par SSH, entre un PC et un Raspberry Pi ; et sur le banc d'essai |
 | Tables de clavier | comparées caractère par caractère à Unicode CLDR (Windows, Mac) et à libxkbcommon (Linux) |
-| Firmwares et leur mise à jour | dans un émulateur de RP2040, deux puces reliées par leur fil, seules et mêlées aux anciens firmwares ; pas encore sur de vraies cartes |
+| Firmwares et leur mise à jour | sur les vraies cartes : frappe comparée octet par octet, souris, relâchement automatique, mise à jour par le fil, retour de l'ancienne version ; et dans un émulateur de RP2040 pour le reste (coupures de courant, parasites, mélange avec les anciens firmwares) |
 | Sélecteur de démarrage | dans une machine virtuelle avec Secure Boot, en filaire et en Wi-Fi |
 | Capture sur macOS | compilée, pas encore essayée sur un Mac |
 
