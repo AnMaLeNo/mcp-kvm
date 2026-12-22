@@ -146,9 +146,9 @@ fn loaded(file: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
 
 /// A UF2 file: pages of 256 bytes, each in a block that says where it goes.
 ///
-/// The chip erases one sector for every 16 blocks it receives: the one that the first of them goes to. A sector has 16
-/// pages, so that only works with whole sectors, in order; otherwise it erases what it has just written (this is
-/// RP2040-E14 in the datasheet).
+/// The boot ROM of the chip (revision B1, at 0x1368) erases one sector for every 16 blocks it receives: the one that the
+/// first of them goes to. A sector has 16 pages, so that only works with whole sectors, in order; otherwise it erases
+/// what it has just written.
 fn pack(pieces: &[&(u32, Vec<u8>)]) -> Vec<u8> {
     let mut sectors: BTreeMap<u32, [u8; SECTOR]> = BTreeMap::new();
     for (start, bytes) in pieces {
