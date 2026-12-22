@@ -70,7 +70,7 @@ Sans le module de capture natif, le serveur se rabat sur ffmpeg, limité sur mac
 python3 -m venv .venv
 .venv/bin/pip install -e .
 sudo cp tools/linux/99-mcp-kvm-capture.rules /etc/udev/rules.d/
-sudo udevadm control --reload && sudo udevadm trigger --action=add --subsystem-match=usb
+sudo udevadm control --reload && sudo udevadm trigger --settle --action=bind --subsystem-match=usb
 ```
 
 Il n'y a pas de module natif à compiler : la capture passe par ffmpeg et v4l2, dans le mode compressé de l'adaptateur (30 images/s). L'utilisateur doit appartenir aux groupes `video` et `dialout`.
@@ -155,7 +155,7 @@ claude mcp add --scope user --transport http kvm http://127.0.0.1:8930/mcp
 - Le serveur ne demande aucune identification : `KVM_LISTEN` doit rester sur `127.0.0.1`. Il refuse les requêtes venues d'une page web (en-têtes `Origin` et `Host` étrangers).
 - État et journal : `systemctl --user status mcp-kvm`, `journalctl --user -u mcp-kvm`.
 - Mise à jour : `deploy/update.sh` (récupère, réinstalle, relance). En démarrant, le service relâche les touches et les boutons qu'un arrêt en pleine action aurait laissés enfoncés.
-- Un changement de `data/env` demande `systemctl --user restart mcp-kvm`.
+- Un changement de `data/env` demande `systemctl --user restart mcp-kvm`. Débrancher puis rebrancher la carte pont ou l'adaptateur n'en demande pas : le service les retrouve à l'action suivante.
 
 ## Choisir le système de démarrage à distance
 
