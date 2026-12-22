@@ -48,13 +48,13 @@ impl Wire {
         );
         let receive = pio::pio_asm!(
             "start:",
-            "    wait 0 pin 0",      // start bit
-            "    set x, 7    [10]",  // to the middle of the first bit
+            "    wait 0 pin 0",     // start bit
+            "    set x, 7    [10]", // to the middle of the first bit
             "bit:",
             "    in pins, 1",
             "    jmp x-- bit [6]",
-            "    jmp pin good",      // the stop bit is high
-            "    wait 1 pin 0",      // otherwise drop the character, and wait for rest
+            "    jmp pin good", // the stop bit is high
+            "    wait 1 pin 0", // otherwise drop the character, and wait for rest
             "    jmp start",
             "good:",
             "    push",

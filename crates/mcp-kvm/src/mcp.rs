@@ -157,7 +157,11 @@ impl Tools {
     /// that the layout lacks, as Alt codes; "fr" is not the same keyboard on a Mac and on a PC. It applies to
     /// `type_text` and `key`, for every agent: there is one target. Use it when typed text comes out wrong.
     #[tool(annotations(idempotent_hint = true, destructive_hint = false))]
-    async fn set_keyboard_layout(&self, on: Parameters<On<SetKeyboardLayout>>, gone: CancellationToken) -> CallToolResult {
+    async fn set_keyboard_layout(
+        &self,
+        on: Parameters<On<SetKeyboardLayout>>,
+        gone: CancellationToken,
+    ) -> CallToolResult {
         self.run(on, gone, Action::SetKeyboardLayout).await
     }
 
@@ -165,7 +169,11 @@ impl Tools {
     /// the point, or after the screen changed kind without a restart; a restart is noticed by itself. The cursor
     /// moves about for a few seconds, nothing is clicked.
     #[tool(annotations(destructive_hint = false))]
-    async fn recalibrate_pointer(&self, on: Parameters<On<RecalibratePointer>>, gone: CancellationToken) -> CallToolResult {
+    async fn recalibrate_pointer(
+        &self,
+        on: Parameters<On<RecalibratePointer>>,
+        gone: CancellationToken,
+    ) -> CallToolResult {
         self.run(on, gone, Action::RecalibratePointer).await
     }
 }

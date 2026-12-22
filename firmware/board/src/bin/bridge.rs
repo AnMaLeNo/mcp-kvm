@@ -56,7 +56,8 @@ async fn main(spawner: Spawner) {
             Either3::Third(()) => continue,
         };
         for byte in received {
-            let line = lines.push(*byte, |line| line.map(|line| heapless::Vec::<u8, { LINE_MAX + 1 }>::from_slice(line)));
+            let line =
+                lines.push(*byte, |line| line.map(|line| heapless::Vec::<u8, { LINE_MAX + 1 }>::from_slice(line)));
             let mut line = match line {
                 None => continue,
                 Some(Some(Ok(line))) => line,

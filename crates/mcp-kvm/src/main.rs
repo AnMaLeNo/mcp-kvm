@@ -266,7 +266,10 @@ async fn stdio(settings: &Settings, machine: Machine) -> Result<(), String> {
 
 /// The service of this machine if it runs, since it holds the hardware; this
 /// process otherwise.
-async fn backend(settings: &Settings, machine: &Machine) -> Result<(Backend, Option<std::sync::Arc<Operator>>), String> {
+async fn backend(
+    settings: &Settings,
+    machine: &Machine,
+) -> Result<(Backend, Option<std::sync::Arc<Operator>>), String> {
     if let Some(service) = client::Service::find(machine.listen).await? {
         return Ok((Backend::Service(service), None));
     }

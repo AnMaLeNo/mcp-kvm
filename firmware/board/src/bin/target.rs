@@ -149,7 +149,8 @@ async fn main(spawner: Spawner) {
     let mut by_port = false;
     loop {
         #[cfg(feature = "serial")]
-        let by_usb = async { if let Event::Received(length) = port.next(&mut packet).await { length } else { usize::MAX } };
+        let by_usb =
+            async { if let Event::Received(length) = port.next(&mut packet).await { length } else { usize::MAX } };
         #[cfg(not(feature = "serial"))]
         let by_usb = core::future::pending::<usize>();
         let event = select3(wire.receive(), by_usb, Timer::after_millis(1)).await;
@@ -248,8 +249,18 @@ macro_rules! run_interface {
     };
 }
 
-run_interface!(run_keyboard, Interface::Keyboard, |target, now| target.next_keyboard(now).map(|r| r.bytes()), Target::keyboard_taken);
-run_interface!(run_pointer, Interface::Pointer, |target, _now| target.next_pointer().map(|r| r.bytes()), Target::pointer_taken);
+run_interface!(
+    run_keyboard,
+    Interface::Keyboard,
+    |target, now| target.next_keyboard(now).map(|r| r.bytes()),
+    Target::keyboard_taken
+);
+run_interface!(
+    run_pointer,
+    Interface::Pointer,
+    |target, _now| target.next_pointer().map(|r| r.bytes()),
+    Target::pointer_taken
+);
 run_interface!(
     run_mouse,
     Interface::Mouse,

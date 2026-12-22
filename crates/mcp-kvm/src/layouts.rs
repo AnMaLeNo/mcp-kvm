@@ -283,11 +283,8 @@ pub fn fr(flavour: Flavour) -> Keys {
 }
 
 fn build(sheets: &[&str], flavour: Flavour) -> Keys {
-    let mut keys = Keys::from([
-        ('\n', vec![Stroke::new(0, 0x28)]),
-        ('\t', vec![Stroke::new(0, 0x2b)]),
-        (' ', vec![SPACE]),
-    ]);
+    let mut keys =
+        Keys::from([('\n', vec![Stroke::new(0, 0x28)]), ('\t', vec![Stroke::new(0, 0x2b)]), (' ', vec![SPACE])]);
     let mut dead = HashMap::new();
     for line in sheets.iter().flat_map(|sheet| sheet.lines()).filter(|line| !line.is_empty()) {
         let mut words = line.split(' ');

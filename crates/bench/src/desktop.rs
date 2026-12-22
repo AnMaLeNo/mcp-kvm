@@ -84,11 +84,7 @@ pub struct Desktop(Arc<Mutex<State>>);
 impl Desktop {
     pub fn new(options: Computing) -> Self {
         let cursor = (640.0, 360.0);
-        let view = View {
-            cursor: (options.mouse != Mouse::Text).then_some((640, 360)),
-            panel: false,
-            asleep: false,
-        };
+        let view = View { cursor: (options.mouse != Mouse::Text).then_some((640, 360)), panel: false, asleep: false };
         Self(Arc::new(Mutex::new(State {
             options,
             on: true,
@@ -184,7 +180,7 @@ impl Computer for Desktop {
         const NUM_LOCK: u8 = 0x53;
         let mut state = self.state();
         let pressed = |key: u8| report.keys.contains(&key) && !state.held.keys.contains(&key);
-        let toggled = u8::from(pressed(CAPS_LOCK)) * leds::CAPS_LOCK | u8::from(pressed(NUM_LOCK)) * leds::NUM_LOCK;
+        let toggled = (u8::from(pressed(CAPS_LOCK)) * leds::CAPS_LOCK) | (u8::from(pressed(NUM_LOCK)) * leds::NUM_LOCK);
         state.leds ^= toggled;
         if state.asleep {
             state.asleep = false;
@@ -267,7 +263,8 @@ impl Source for Desktop {
         for count in 0u32.. {
             std::thread::sleep(Duration::from_millis(16));
             let at = Instant::now();
-            let view = if self.state().on { self.state().view(at) } else { View { cursor: None, panel: false, asleep: true } };
+            let view =
+                if self.state().on { self.state().view(at) } else { View { cursor: None, panel: false, asleep: true } };
             let data = match &drawn {
                 Some((last, data)) if *last == view && !lively => data.clone(),
                 _ => Arc::new(Data::Rgb(draw(view, lively.then_some(count)))),

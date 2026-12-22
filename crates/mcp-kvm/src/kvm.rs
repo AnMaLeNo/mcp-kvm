@@ -63,18 +63,20 @@ impl Kvm {
             Action::Status => return self.status(),
             Action::SetKeyboardLayout(ask) => return self.set_keyboard_layout(&ask),
             Action::Raw(line) => return self.hands.board.raw(&line).map(Outcome::from),
-            Action::Flash(ask) => return flash::update(&mut self.hands.board, ask.which, &ask.image).map(Outcome::from),
+            Action::Flash(ask) => {
+                return flash::update(&mut self.hands.board, ask.which, &ask.image).map(Outcome::from);
+            }
             Action::Click(ask) => self.click(&ask).map(|text| (text, ask.screenshot)),
             Action::Move(ask) => self.move_to(&ask).map(|text| (text, ask.screenshot)),
             Action::Drag(ask) => self.drag(&ask).map(|text| (text, ask.screenshot)),
             Action::Scroll(ask) => self.scroll(&ask).map(|text| (text, ask.screenshot)),
             Action::TypeText(ask) => self.type_text(&ask).map(|text| (text, ask.screenshot)),
             Action::Key(ask) => self.key(&ask, abandoned).map(|text| (text, ask.screenshot)),
-            Action::RecalibratePointer(ask) => {
-                self.pointer.recalibrate(&mut self.hands).and_then(|()| self.hands.sync()).map(|()| {
-                    (format!("Pointer recalibrated.{}", self.mouse_used()), ask.screenshot)
-                })
-            }
+            Action::RecalibratePointer(ask) => self
+                .pointer
+                .recalibrate(&mut self.hands)
+                .and_then(|()| self.hands.sync())
+                .map(|()| (format!("Pointer recalibrated.{}", self.mouse_used()), ask.screenshot)),
         };
         match result {
             Ok((text, false)) => Ok(text.into()),
@@ -259,7 +261,10 @@ impl Kvm {
             (mime, data) = ("image/jpeg", picture.to_jpeg(92)?);
         }
         Ok(Outcome {
-            text: format!("Region {}x{} at ({}, {}), shown {}x{}.", ask.width, ask.height, ask.x, ask.y, picture.width, picture.height),
+            text: format!(
+                "Region {}x{} at ({}, {}), shown {}x{}.",
+                ask.width, ask.height, ask.x, ask.y, picture.width, picture.height
+            ),
             image: Some(Image { mime: mime.into(), data }),
         })
     }

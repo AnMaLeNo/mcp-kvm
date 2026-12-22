@@ -40,6 +40,23 @@ serialport = { version = "4.10", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+    "std", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-media", "objc2-core-video",
+    "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVMediaFormat",
+] }
+objc2-core-media = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-video", "CMFormatDescription", "CMSampleBuffer", "CMTime",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+    "std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSObject", "NSString", "NSValue",
+] }
+
 [dev-dependencies]
-rmcp = { version = "3.16", features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
 tempfile = "3"

@@ -51,7 +51,8 @@ impl Service {
         let config = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)
             .with_cancellation_token(stopping.child_token());
-        let mcp = StreamableHttpService::new(move || Ok(tools.clone()), Arc::new(NeverSessionManager::default()), config);
+        let mcp =
+            StreamableHttpService::new(move || Ok(tools.clone()), Arc::new(NeverSessionManager::default()), config);
         let app = Router::new()
             .route_service("/mcp", mcp)
             .route(LINK_PATH, get(link).with_state((self.machines.clone(), stopping.clone())))
@@ -95,7 +96,10 @@ async fn local_programs_only(request: Request, next: Next) -> Response {
 
 fn is_from_a_web_page(headers: &HeaderMap) -> bool {
     let host = headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
-    let name = host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(name, _)| name);
+    let name = host
+        .rsplit_once(':')
+        .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(host, |(name, _)| name);
     headers.contains_key(ORIGIN) || !["127.0.0.1", "localhost", "[::1]"].contains(&name)
 }
 

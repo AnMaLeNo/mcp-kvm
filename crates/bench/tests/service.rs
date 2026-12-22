@@ -50,7 +50,8 @@ async fn machine(name: &str, address: &str, has_kvm: bool, peers: &[SocketAddr])
     let address = listener.local_addr().unwrap();
     let operator = Operator::with_source(&settings, screen);
     let machines = Machines::new(name.into(), operator.clone());
-    let peers = peers.iter().map(|at| Destination { host: "alias".into(), port: at.port(), without_ssh: true }).collect();
+    let peers =
+        peers.iter().map(|at| Destination { host: "alias".into(), port: at.port(), without_ssh: true }).collect();
     let (stop, stopped) = oneshot::channel();
     let service = Service { listener, operator, machines, peers };
     let running = tokio::spawn(service.run(async {
@@ -111,7 +112,8 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_finds_the_tools_and_uses_them() {
     let pc = machine("pc", ANY_PORT, true, &[]).await;
-    let hello = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } });
+    let hello =
+        json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } });
     let answer = request(pc.address, "initialize", hello).await;
     assert_eq!(answer["result"]["serverInfo"]["name"], "mcp-kvm");
     assert!(answer["result"]["instructions"].as_str().unwrap().contains("Start with `screenshot`"));
@@ -120,7 +122,8 @@ async fn an_agent_finds_the_tools_and_uses_them() {
     let tools = answer["result"]["tools"].as_array().unwrap();
     let mut names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
     names.sort_unstable();
-    let expected = "click drag key move recalibrate_pointer screenshot scroll set_keyboard_layout status type_text zoom";
+    let expected =
+        "click drag key move recalibrate_pointer screenshot scroll set_keyboard_layout status type_text zoom";
     assert_eq!(names.join(" "), expected);
     for tool in tools {
         assert!(tool["description"].as_str().unwrap().len() > 15, "{tool}");
@@ -178,7 +181,8 @@ async fn two_machines_lend_each_other_their_kvm() {
         assert!(text.starts_with("[pi] Clicked left at (640, 360)."), "{text}");
     }
     assert_eq!(pi.desktop.state().clicks.len(), 2);
-    let answer = request(pc.address, "tools/call", json!({ "name": "screenshot", "arguments": { "machine": "pi" } })).await;
+    let answer =
+        request(pc.address, "tools/call", json!({ "name": "screenshot", "arguments": { "machine": "pi" } })).await;
     assert_eq!(answer["result"]["content"][1]["type"], "image");
     // An error keeps its words, and says where it comes from.
     let error = call(pc.address, "click", json!({ "x": 5000, "y": 0 })).await.unwrap_err();
@@ -262,7 +266,8 @@ async fn an_action_goes_on_without_its_client() {
 async fn it_lets_go_when_it_stops() {
     let pc = machine("pc", ANY_PORT, true, &[]).await;
     let (address, desktop) = (pc.address, pc.desktop.clone());
-    let held = tokio::spawn(async move { call(address, "key", json!({ "keys": "shift+a", "hold_seconds": 20 })).await });
+    let held =
+        tokio::spawn(async move { call(address, "key", json!({ "keys": "shift+a", "hold_seconds": 20 })).await });
     until("the key is down", async || desktop.state().keys.last().is_some_and(|report| report.keys[0] == 4)).await;
     let start = Instant::now();
     pc.stop().await;

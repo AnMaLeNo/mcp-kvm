@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["boot-selector", "crates/*", "xtask"]
 # The boards' firmware is another workspace: it is built for the RP2040.
 exclude = ["firmware"]
 
@@ -8,7 +8,6 @@ exclude = ["firmware"]
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.93"
-repository = "https://github.com/AnMaLeNo/mcp-kvm"
 
 [workspace.dependencies]
 kvm-protocol = { path = "crates/protocol" }

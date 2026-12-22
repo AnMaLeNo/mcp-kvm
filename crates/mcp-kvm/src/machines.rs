@@ -239,7 +239,11 @@ impl Machines {
 }
 
 fn describe(states: &[(String, State)]) -> Value {
-    states.iter().map(|(name, state)| (name.clone(), json!(state.to_string()))).collect::<serde_json::Map<_, _>>().into()
+    states
+        .iter()
+        .map(|(name, state)| (name.clone(), json!(state.to_string())))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 impl Answering for Machines {
@@ -268,7 +272,9 @@ impl std::str::FromStr for Destination {
     fn from_str(text: &str) -> Result<Self, String> {
         let text = text.trim();
         if text.contains("://") || text.contains('=') {
-            return Err(format!("{text:?} is a setting of an earlier version: give only the name that ssh knows the machine by"));
+            return Err(format!(
+                "{text:?} is a setting of an earlier version: give only the name that ssh knows the machine by"
+            ));
         }
         let (host, port) = match text.rsplit_once(':') {
             Some((host, port)) => (host, port.parse().map_err(|_| format!("{port:?} is not a port"))?),

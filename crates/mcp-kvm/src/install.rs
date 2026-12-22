@@ -44,7 +44,8 @@ pub fn install(settings: Option<PathBuf>) -> Result<()> {
 pub fn update() -> Result<()> {
     let repository = repository()?;
     let unit = unit_path()?;
-    let current = fs::read_to_string(&unit).map_err(|_| format!("{} is missing: run `mcp-kvm install` first", unit.display()))?;
+    let current =
+        fs::read_to_string(&unit).map_err(|_| format!("{} is missing: run `mcp-kvm install` first", unit.display()))?;
     let settings = current.lines().find_map(|line| line.strip_prefix("EnvironmentFile=")).map(PathBuf::from);
     let settings = settings.ok_or_else(|| format!("{} names no settings", unit.display()))?;
 
@@ -66,7 +67,10 @@ fn repository() -> Result<PathBuf> {
     let program = std::env::current_exe().and_then(|path| path.canonicalize()).map_err(|e| e.to_string())?;
     let clone = program.ancestors().find(|folder| folder.join("Cargo.toml").exists() && folder.join(".git").exists());
     clone.map(Path::to_path_buf).ok_or_else(|| {
-        format!("{} is not in a clone of the repository: build it there with `cargo build --release`", program.display())
+        format!(
+            "{} is not in a clone of the repository: build it there with `cargo build --release`",
+            program.display()
+        )
     })
 }
 

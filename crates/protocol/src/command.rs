@@ -41,11 +41,22 @@ pub enum Command<'a> {
     /// Types keystrokes one after the other.
     Type(Vec<Stroke, STROKES_MAX>),
     /// Sets the absolute pointer: buttons and position.
-    Pointer { buttons: u8, x: u16, y: u16 },
+    Pointer {
+        buttons: u8,
+        x: u16,
+        y: u16,
+    },
     /// Moves the relative mouse and sets its buttons.
-    Mouse { buttons: u8, dx: i8, dy: i8 },
+    Mouse {
+        buttons: u8,
+        dx: i8,
+        dy: i8,
+    },
     /// Turns the wheels, where the pointer is.
-    Wheel { dy: i8, dx: i8 },
+    Wheel {
+        dy: i8,
+        dx: i8,
+    },
     /// Lets go of every key and button held.
     Release,
     /// Answered once the target has taken everything sent before.
@@ -53,8 +64,14 @@ pub enum Command<'a> {
     /// Bridge board only: checks its own end of the wire.
     SelfTest,
     /// A new firmware is coming: its size and its CRC-32.
-    UpdateBegin { size: u32, crc: u32 },
-    UpdateData { offset: u32, data: Vec<u8, CHUNK> },
+    UpdateBegin {
+        size: u32,
+        crc: u32,
+    },
+    UpdateData {
+        offset: u32,
+        data: Vec<u8, CHUNK>,
+    },
     /// The image is complete: checks it, and restarts on it.
     UpdateEnd,
     Reboot,

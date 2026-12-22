@@ -52,7 +52,9 @@ impl Operator {
                 let result = catch_unwind(AssertUnwindSafe(|| kvm.perform(action, &|| reply.is_closed())));
                 let result = result.unwrap_or_else(|_| {
                     kvm.leave();
-                    Err(Error::Board("internal error, detailed in the server's log; nothing is held on the target".into()))
+                    Err(Error::Board(
+                        "internal error, detailed in the server's log; nothing is held on the target".into(),
+                    ))
                 });
                 reply.send(result).ok();
             }

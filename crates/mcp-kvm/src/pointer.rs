@@ -271,7 +271,8 @@ fn at_least_one(counts: f64) -> i32 {
 fn absolute(hands: &mut Hands, buttons: u8, x: i32, y: i32) -> Result<()> {
     let (width, height) = hands.screen;
     let axis = |pixel: i32, size: i32| {
-        ((f64::from(pixel) + 0.5) / f64::from(size) * f64::from(POINTER_MAX)).round().clamp(0.0, f64::from(POINTER_MAX)) as u16
+        ((f64::from(pixel) + 0.5) / f64::from(size) * f64::from(POINTER_MAX)).round().clamp(0.0, f64::from(POINTER_MAX))
+            as u16
     };
     hands.send(Command::Pointer { buttons, x: axis(x, width), y: axis(y, height) })
 }
@@ -356,10 +357,7 @@ fn locate(hands: &mut Hands, scale: &Scale) -> Result<Option<(f64, f64)>> {
 /// Moves the cursor away and back, and gives the top-left corner, in screenshot
 /// pixels, of what changed and then changed back. A clock on the screen changes
 /// once and stays changed.
-fn find_cursor(
-    hands: &mut Hands,
-    mut nudge: impl FnMut(&mut Hands, bool) -> Result<()>,
-) -> Result<Option<(f64, f64)>> {
+fn find_cursor(hands: &mut Hands, mut nudge: impl FnMut(&mut Hands, bool) -> Result<()>) -> Result<Option<(f64, f64)>> {
     let before = hands.look()?;
     nudge(hands, true)?;
     hands.sync()?;
@@ -390,7 +388,8 @@ fn cursor_corner(before: &Gray, moved: &Gray, back: &Gray, screen: (i32, i32)) -
     for y in 0..before.height {
         let rows = before.row(y).iter().zip(moved.row(y)).zip(back.row(y));
         places.extend(rows.enumerate().filter_map(|(x, ((&before, &moved), &back))| {
-            let cursor = moved.abs_diff(before) > CHANGED && moved.abs_diff(back) > CHANGED && before.abs_diff(back) < SAME;
+            let cursor =
+                moved.abs_diff(before) > CHANGED && moved.abs_diff(back) > CHANGED && before.abs_diff(back) < SAME;
             cursor.then_some((x, y))
         }));
     }
@@ -446,7 +445,8 @@ mod tests {
             }
             picture
         };
-        let (before, moved, back) = (with(Some((300, 150)), 0), with(Some((318, 150)), 200), with(Some((300, 150)), 200));
+        let (before, moved, back) =
+            (with(Some((300, 150)), 0), with(Some((318, 150)), 200), with(Some((300, 150)), 200));
         assert_eq!(cursor_corner(&before, &moved, &back, (1280, 720)), Some((200.0, 100.0)));
         // Nothing moved but the clock.
         let still = with(Some((300, 150)), 200);

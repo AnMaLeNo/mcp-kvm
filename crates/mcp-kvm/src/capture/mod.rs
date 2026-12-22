@@ -48,7 +48,8 @@ impl Data {
             Self::Jpeg(file) => picture::read_jpeg(file, Detail::Full),
             Self::Bgrx { width, height, stride, bytes } => {
                 let rows = bytes.chunks(*stride).take(*height);
-                let pixels = rows.flat_map(|row| row[..width * 4].chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]));
+                let pixels =
+                    rows.flat_map(|row| row[..width * 4].as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]));
                 Some(Picture { width: *width, height: *height, pixels: pixels.collect() })
             }
             Self::Rgb(picture) => Some(picture.clone()),

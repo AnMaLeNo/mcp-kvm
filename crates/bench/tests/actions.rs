@@ -91,7 +91,10 @@ fn a_system_is_clicked_with_the_absolute_pointer() {
     let mut bench = bench(Computing::default(), Boards::default(), "");
     for (x, y) in [(300, 400), (5, 5), (1279, 719), (640, 360)] {
         let outcome = bench.click(x, y).unwrap();
-        assert!(outcome.text.starts_with(&format!("Clicked left at ({x}, {y}). Mouse used: absolute pointer")), "{outcome:?}");
+        assert!(
+            outcome.text.starts_with(&format!("Clicked left at ({x}, {y}). Mouse used: absolute pointer")),
+            "{outcome:?}"
+        );
         let click = bench.desktop.state().clicks.pop().unwrap();
         assert_eq!((click.at, click.buttons, click.mods), ((x, y), 1, 0));
     }
@@ -107,7 +110,7 @@ fn a_system_is_clicked_with_the_absolute_pointer() {
             screenshot: false,
         }))
         .unwrap();
-    let clicks: Vec<_> = bench.desktop.state().clicks.drain(..).collect();
+    let clicks: Vec<_> = std::mem::take(&mut bench.desktop.state().clicks);
     assert_eq!(clicks.len(), 2);
     assert!(clicks.iter().all(|c| (c.at, c.buttons, c.mods) == ((500, 300), 2, mods::CTRL | mods::SHIFT)));
     assert_eq!(bench.desktop.state().keys.last().unwrap().mods, 0, "Ctrl and Shift are let go");
@@ -137,14 +140,27 @@ fn a_firmware_setup_is_clicked_with_the_relative_mouse() {
     }
     // Slow, precise moves with the button held: the rounding of each step must not add up.
     bench
-        .perform(Action::Drag(Drag { from_x: 200, from_y: 200, to_x: 737, to_y: 519, button: Button::Left, screenshot: false }))
+        .perform(Action::Drag(Drag {
+            from_x: 200,
+            from_y: 200,
+            to_x: 737,
+            to_y: 519,
+            button: Button::Left,
+            screenshot: false,
+        }))
         .unwrap();
     let state = bench.desktop.state();
     let (from, to) = (state.clicks.last().unwrap().at, *state.releases.last().unwrap());
     assert!((from.0 - 200).abs() <= 3 && (from.1 - 200).abs() <= 3, "{from:?}");
     assert!((to.0 - 737).abs() <= 4 && (to.1 - 519).abs() <= 4, "{to:?}");
     drop(state);
-    let refused = bench.perform(Action::Scroll(Scroll { x: 10, y: 10, direction: Direction::Down, amount: 3, screenshot: false }));
+    let refused = bench.perform(Action::Scroll(Scroll {
+        x: 10,
+        y: 10,
+        direction: Direction::Down,
+        amount: 3,
+        screenshot: false,
+    }));
     assert!(refused.unwrap_err().to_string().contains("no wheel here"));
 }
 
@@ -173,7 +189,8 @@ fn a_text_screen_is_said_to_have_no_cursor() {
 
 #[test]
 fn text_goes_through_a_bad_wire_unharmed() {
-    let text = "The quick brown fox — no: \"Oui, ça c'est l'été !\" (être/naître) 0123456789 #{[|`\\^@]}\n".replace('—', "-");
+    let text =
+        "The quick brown fox — no: \"Oui, ça c'est l'été !\" (être/naître) 0123456789 #{[|`\\^@]}\n".replace('—', "-");
     let noisy = Boards { noise: 0.002, ..Boards::default() };
     let mut bench = bench(Computing::default(), noisy, "--layout fr --target-os linux");
     let mut wanted = Vec::new();
@@ -267,7 +284,8 @@ fn requests_that_make_no_sense_touch_nothing() {
 fn the_screen_is_returned_once_it_has_settled() {
     let mut bench = bench(Computing::default(), Boards::default(), "");
     let green = |outcome: &Outcome| {
-        let picture = mcp_kvm::picture::read_jpeg::<3>(&outcome.image.as_ref().unwrap().data, mcp_kvm::picture::Detail::Full);
+        let picture =
+            mcp_kvm::picture::read_jpeg::<3>(&outcome.image.as_ref().unwrap().data, mcp_kvm::picture::Detail::Full);
         let pixel = &picture.unwrap().pixels[(300 * WIDTH + 600) * 3..][..3].to_vec();
         pixel[1] > pixel[0].saturating_add(40) && pixel[1] > pixel[2].saturating_add(40)
     };
@@ -343,9 +361,16 @@ fn a_target_that_is_off_is_told_from_a_fault() {
     // Off, its board has no power any more: the one on this side says so.
     bench.desktop.state().on = false;
     let error = bench.type_text("abc").unwrap_err().to_string();
-    assert!(error.contains("the board on the target does not answer") && error.contains("the target may be off"), "{error}");
+    assert!(
+        error.contains("the board on the target does not answer") && error.contains("the target may be off"),
+        "{error}"
+    );
     let outcome = bench.perform(Action::Screenshot(Screenshot::default())).unwrap();
-    assert!(outcome.text.starts_with("No picture: the screen is all black, and Shift could not be pressed"), "{}", outcome.text);
+    assert!(
+        outcome.text.starts_with("No picture: the screen is all black, and Shift could not be pressed"),
+        "{}",
+        outcome.text
+    );
     bench.desktop.state().on = true;
     bench.type_text("d").unwrap();
 }

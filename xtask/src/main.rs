@@ -1,5 +1,8 @@
-//! `cargo xtask firmware`: builds the firmwares, and packs each with its loader in a
-//! .uf2 file: to be copied to a board the first time, then sent by `mcp-kvm flash`.
+//! What cargo alone does not build.
+//!
+//! - `cargo xtask firmware`: the firmwares, each packed with its loader in a .uf2 file:
+//!   to be copied to a board the first time, then sent by `mcp-kvm flash`.
+//! - `cargo xtask selector`: the boot selector, as a program that needs no library.
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -15,7 +18,8 @@ const PAGE: usize = 256;
 fn main() -> ExitCode {
     let result = match std::env::args().nth(1).as_deref() {
         Some("firmware") => firmware(),
-        _ => Err("usage: cargo xtask firmware".into()),
+        Some("selector") => selector(),
+        _ => Err("usage: cargo xtask firmware | selector".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -26,8 +30,36 @@ fn main() -> ExitCode {
     }
 }
 
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."))
+}
+
+/// The selector is the only program of the image it makes: its libraries go in it.
+fn selector() -> Result<()> {
+    let output = root().join("target/selector");
+    let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    // Named, so that the flags are not those of the programs that run during the build. Apart, so that the next
+    // ordinary build does not start from nothing.
+    let status = Command::new("cargo")
+        .current_dir(root())
+        .args(["build", "--release", "--locked", "--package", "boot-selector", "--target", &triple])
+        .args(["--config", &format!("target.{triple}.rustflags=['-Ctarget-feature=+crt-static']")])
+        .arg("--target-dir")
+        .arg(output.join("build"))
+        .status()
+        .map_err(|e| format!("cannot run cargo: {e}"))?;
+    if !status.success() {
+        return Err("the selector does not build".into());
+    }
+    let (built, program) =
+        (output.join("build").join(&triple).join("release/boot-selector"), output.join("boot-selector"));
+    std::fs::copy(&built, &program).map_err(|e| format!("cannot write {}: {e}", program.display()))?;
+    println!("{}", program.display());
+    Ok(())
+}
+
 fn firmware() -> Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("no parent folder")?;
+    let root = root();
     let source = root.join("firmware");
     let output = root.join("target/firmware");
     std::fs::create_dir_all(&output).map_err(|e| format!("cannot create {}: {e}", output.display()))?;
@@ -98,7 +130,9 @@ fn loaded(file: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
         let bytes = file.get(offset as usize..(offset + length) as usize)?;
         match blocks.last_mut() {
             // Alignment may leave a few bytes between two blocks.
-            Some((start, before)) if (0..64).contains(&(i64::from(place) - i64::from(*start) - before.len() as i64)) => {
+            Some((start, before))
+                if (0..64).contains(&(i64::from(place) - i64::from(*start) - before.len() as i64)) =>
+            {
                 before.resize((place - *start) as usize, 0xff);
                 before.extend_from_slice(bytes);
             }
@@ -112,7 +146,9 @@ fn loaded(file: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
 fn pack(pieces: &[&(u32, Vec<u8>)]) -> Vec<u8> {
     let pages: Vec<(u32, &[u8])> = pieces
         .iter()
-        .flat_map(|(start, bytes)| bytes.chunks(PAGE).enumerate().map(move |(i, page)| (start + (i * PAGE) as u32, page)))
+        .flat_map(|(start, bytes)| {
+            bytes.chunks(PAGE).enumerate().map(move |(i, page)| (start + (i * PAGE) as u32, page))
+        })
         .collect();
     let mut file = Vec::with_capacity(pages.len() * 512);
     for (i, (place, page)) in pages.iter().enumerate() {

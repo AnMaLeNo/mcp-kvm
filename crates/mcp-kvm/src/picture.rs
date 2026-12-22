@@ -54,7 +54,8 @@ impl<const CHANNELS: usize> Picture<CHANNELS> {
         let kind = if CHANNELS == 1 { PixelType::U8 } else { PixelType::U8x3 };
         let mut scaled = Self::new(width, height);
         let from = ImageRef::new(self.width as u32, self.height as u32, &self.pixels, kind).expect("rows are whole");
-        let mut to = Image::from_slice_u8(width as u32, height as u32, &mut scaled.pixels, kind).expect("rows are whole");
+        let mut to =
+            Image::from_slice_u8(width as u32, height as u32, &mut scaled.pixels, kind).expect("rows are whole");
         let options = ResizeOptions::new()
             .crop(area.x as f64, area.y as f64, area.width as f64, area.height as f64)
             .resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3));
@@ -81,8 +82,12 @@ impl Gray {
 
 impl Rgb {
     pub fn gray(&self) -> Gray {
-        let level = |p: &[u8]| ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29) >> 8) as u8;
-        Gray { width: self.width, height: self.height, pixels: self.pixels.chunks_exact(3).map(level).collect() }
+        let level = |p: &[u8; 3]| ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29) >> 8) as u8;
+        Gray {
+            width: self.width,
+            height: self.height,
+            pixels: self.pixels.as_chunks::<3>().0.iter().map(level).collect(),
+        }
     }
 
     pub fn to_jpeg(&self, quality: u8) -> Result<Vec<u8>> {
@@ -143,7 +148,7 @@ mod tests {
 
     fn gradient(width: usize, height: usize) -> Rgb {
         let mut picture = Rgb::new(width, height);
-        for (i, pixel) in picture.pixels.chunks_exact_mut(3).enumerate() {
+        for (i, pixel) in picture.pixels.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let (x, y) = (i % width, i / width);
             pixel.copy_from_slice(&[(x * 255 / width) as u8, (y * 255 / height) as u8, 128]);
         }

@@ -427,6 +427,10 @@ pub struct Bridge {
 
 /// What the bridge board does with a line from the server.
 #[derive(Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nothing can be allocated on the boards, and there is only one at a time"
+)]
 pub enum Handling {
     /// Send it on the wire, as it is.
     PassOn,
@@ -759,9 +763,8 @@ mod tests {
         let crc = crate::command::crc32(0, &image);
         let mut hardware = Fake::default();
         let mut board = board();
-        let mut tell = |command: Command| {
-            board.line(command.to_string().as_bytes(), 1, &mut hardware).unwrap().to_string()
-        };
+        let mut tell =
+            |command: Command| board.line(command.to_string().as_bytes(), 1, &mut hardware).unwrap().to_string();
         assert_eq!(tell(Command::UpdateEnd), "err no update begun");
         assert_eq!(tell(Command::UpdateBegin { size: 200_000, crc }), "err too big");
         assert_eq!(tell(Command::UpdateBegin { size: 1000, crc }), "ok");

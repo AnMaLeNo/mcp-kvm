@@ -45,7 +45,8 @@ impl Service {
         if let Some(open) = peer.as_ref().filter(|peer| peer.is_open()) {
             return Ok(open.clone());
         }
-        let stream = TcpStream::connect(self.address).await.map_err(|e| format!("the mcp-kvm service has stopped: {e}"))?;
+        let stream =
+            TcpStream::connect(self.address).await.map_err(|e| format!("the mcp-kvm service has stopped: {e}"))?;
         Ok(peer.insert(Self::talk(stream).await?).clone())
     }
 

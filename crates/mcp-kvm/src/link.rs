@@ -110,7 +110,9 @@ impl Channel for Serial {
             Error::Board("board not found: no serial port with the mcp-kvm USB identity on this machine".into())
         })?;
         let port = serialport::new(&name, BAUD).timeout(Duration::from_secs(2)).open().map_err(|e| {
-            Error::Board(format!("cannot open {name}: {e} (it may be in use by another mcp-kvm, or not allowed to this account)"))
+            Error::Board(format!(
+                "cannot open {name}: {e} (it may be in use by another mcp-kvm, or not allowed to this account)"
+            ))
         })?;
         self.open = Some((port, Vec::new()));
         Ok(true)
@@ -420,7 +422,8 @@ impl Board {
         let text = match bridge {
             Ok(Some(answer)) if answer.starts_with("ok") => {
                 let held = Info::parse(answer.trim_start_matches("ok ")).and_then(|info| info.wire) == Some(false);
-                let wire = if held { " The wire between the two boards is held low: check its two connections." } else { "" };
+                let wire =
+                    if held { " The wire between the two boards is held low: check its two connections." } else { "" };
                 format!(
                     "the board on the target does not answer ({name}), while the one on this machine does: the target \
                      may be off (its USB port powers the board), or the board unplugged.{wire}"

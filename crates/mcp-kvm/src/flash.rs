@@ -49,9 +49,7 @@ pub fn firmware_of(file: &[u8]) -> Result<Vec<u8>> {
         image.extend_from_slice(&block[32..32 + length]);
     }
     // The first two words of a program: its stack, in memory, and its start, in the program itself.
-    let starts_well = image.len() > 256
-        && word(&image, 0) >> 20 == 0x200
-        && FIRMWARE.contains(&(word(&image, 4) & !1));
+    let starts_well = image.len() > 256 && word(&image, 0) >> 20 == 0x200 && FIRMWARE.contains(&(word(&image, 4) & !1));
     if starts_well { Ok(image) } else { Err(wrong("no program where the loader expects one")) }
 }
 
@@ -91,7 +89,12 @@ pub fn update(board: &mut Board, which: Which, image: &[u8]) -> Result<String> {
     if state.1 == Trust::Reverted {
         return Err(Error::Board(format!("the board refused the new firmware and is back on {}", after.1)));
     }
-    Ok(format!("Firmware {} replaced by {} in {:.0} s; the board answers.", before.1, after.1, start.elapsed().as_secs_f32()))
+    Ok(format!(
+        "Firmware {} replaced by {} in {:.0} s; the board answers.",
+        before.1,
+        after.1,
+        start.elapsed().as_secs_f32()
+    ))
 }
 
 fn send(board: &mut Board, which: Which, command: &Command) -> Result<String> {
@@ -122,7 +125,16 @@ mod tests {
     fn uf2(blocks: &[(u32, Vec<u8>)]) -> Vec<u8> {
         let mut file = Vec::new();
         for (i, (place, data)) in blocks.iter().enumerate() {
-            let words = [0x0a32_4655, 0x9e5d_5157, 0x2000, *place, data.len() as u32, i as u32, blocks.len() as u32, 0xe48b_ff56];
+            let words = [
+                0x0a32_4655,
+                0x9e5d_5157,
+                0x2000,
+                *place,
+                data.len() as u32,
+                i as u32,
+                blocks.len() as u32,
+                0xe48b_ff56,
+            ];
             let mut block: Vec<u8> = words.iter().flat_map(|w: &u32| w.to_le_bytes()).collect();
             block.extend(data);
             block.resize(508, 0);

@@ -113,7 +113,8 @@ impl Drop for Stream {
 
 impl Stream {
     fn start(file: File, width: u32, height: u32) -> Result<Self, IoError> {
-        let mut format = Format { kind: CAPTURE, picture: PictureFormat { width, height, code: MJPEG, ..zeroed() }, ..zeroed() };
+        let mut format =
+            Format { kind: CAPTURE, picture: PictureFormat { width, height, code: MJPEG, ..zeroed() }, ..zeroed() };
         request(&file, SET_FORMAT, &mut format)?;
         let got = format.picture;
         if (got.width, got.height, got.code) != (width, height, MJPEG) {
@@ -304,7 +305,12 @@ mod tests {
         let sizes = (size_of::<Format>(), size_of::<Buffers>(), size_of::<Buffer>(), size_of::<Rate>());
         assert_eq!(sizes, (208, 20, 88, 204));
         assert_eq!(offset_of!(Format, picture), 8);
-        let places = (offset_of!(Buffer, timestamp), offset_of!(Buffer, sequence), offset_of!(Buffer, offset), offset_of!(Buffer, length));
+        let places = (
+            offset_of!(Buffer, timestamp),
+            offset_of!(Buffer, sequence),
+            offset_of!(Buffer, offset),
+            offset_of!(Buffer, length),
+        );
         assert_eq!(places, (24, 56, 64, 72));
         assert_eq!(
             [SET_FORMAT, REQUEST_BUFFERS, QUERY_BUFFER, QUEUE, DEQUEUE, STREAM_ON, STREAM_OFF, SET_RATE],

@@ -1,0 +1,18 @@
+# Réglages du sélecteur de démarrage. Une fois installé, il les lit dans selector.toml, à la racine de sa
+# partition : on les change là, sans rien reconstruire.
+
+# Adresses du broker MQTT, dans l'ordre de préférence.
+brokers = ["192.168.1.100", "192.168.1.101"]
+# Le souhait se lit sur <topic>/target, le compte rendu s'écrit sur <topic>/status.
+topic = "bureau/pc/boot"
+# Le système à lancer quand rien n'est demandé, ou que personne ne répond.
+fallback = "agent"
+
+# Pays, pour les canaux Wi-Fi permis.
+wifi_country = "FR"
+
+# Identifiant de chaque système dans les messages, et nom de son entrée dans la liste du BIOS (`efibootmgr` la montre).
+[systems]
+windows = "Windows Boot Manager"
+ubuntu = "ubuntu"
+agent = "agent"
