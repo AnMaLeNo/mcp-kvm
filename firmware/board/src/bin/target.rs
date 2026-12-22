@@ -9,6 +9,7 @@
 #![no_main]
 
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, Either3, select, select3};
@@ -34,6 +35,9 @@ use kvm_board::port::{Event, Port, run_sender};
 /// Everything runs on one executor, and no borrow is kept across an `await`.
 type Shared = &'static RefCell<Target>;
 type Writer = HidWriter<'static, UsbDriver, 8>;
+
+/// The target lets this board wake it up.
+static MAY_WAKE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Interface {
@@ -98,6 +102,10 @@ impl Handler for Follow {
 
     fn suspended(&mut self, suspended: bool) {
         self.0.borrow_mut().usb.suspended = suspended;
+    }
+
+    fn remote_wakeup_enabled(&mut self, enabled: bool) {
+        MAY_WAKE.store(enabled, Ordering::Relaxed);
     }
 }
 
@@ -277,14 +285,16 @@ run_interface!(
 async fn run_usb(mut device: UsbDevice<'static, UsbDriver>, target: Shared) -> ! {
     loop {
         device.run_until_suspend().await;
-        // Input for a sleeping target: ask it to wake up. It does if it allowed that.
+        // Input for a sleeping target: ask it to wake up, if it allowed that before going to sleep.
         let wanted = async {
             while !target.borrow().is_waiting() {
                 Timer::after_millis(5).await;
             }
         };
         if let Either::Second(()) = select(device.wait_resume(), wanted).await {
-            pac::USB.sie_ctrl().modify(|w| w.set_resume(true));
+            if MAY_WAKE.load(Ordering::Relaxed) {
+                pac::USB.sie_ctrl().modify(|w| w.set_resume(true));
+            }
             select(device.wait_resume(), Timer::after_secs(1)).await;
         }
     }
