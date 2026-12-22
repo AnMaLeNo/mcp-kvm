@@ -30,7 +30,7 @@ fn entries_in(folder: &Path) -> Result<Vec<Entry>> {
         })
         .collect();
     let order: Vec<u16> = value(folder, "BootOrder")
-        .map(|bytes| bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect())
+        .map(|bytes| bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect())
         .unwrap_or_default();
     entries.sort_by_key(|entry| (order.iter().position(|n| *n == entry.number).unwrap_or(usize::MAX), entry.number));
     Ok(entries)
@@ -50,7 +50,7 @@ fn value(folder: &Path, name: &str) -> Option<Vec<u8>> {
 
 /// An entry starts with four bytes of flags and two of length, then its name in UTF-16, up to a zero.
 fn description(entry: &[u8]) -> Option<String> {
-    let units = entry.get(6..)?.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|unit| *unit != 0);
+    let units = entry.get(6..)?.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).take_while(|unit| *unit != 0);
     Some(String::from_utf16_lossy(&units.collect::<Vec<_>>()))
 }
 

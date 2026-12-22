@@ -137,7 +137,9 @@ impl Computer for Vm {
         for (notches, forward, back) in wheels {
             let button = if notches > 0 { forward } else { back };
             for _ in 0..notches.unsigned_abs() {
-                events.extend([true, false].map(|down| json!({ "type": "btn", "data": { "down": down, "button": button } })));
+                events.extend(
+                    [true, false].map(|down| json!({ "type": "btn", "data": { "down": down, "button": button } })),
+                );
             }
         }
         self.send(events);
@@ -198,7 +200,9 @@ mod tests {
     fn keys_have_the_names_that_qemu_gives_them() {
         let name = |key: usize| KEYS.split_whitespace().nth(key - usize::from(FIRST_KEY)).unwrap();
         let some = [(0x04, "a"), (0x1e, "1"), (0x28, "ret"), (0x39, "caps_lock"), (0x3a, "f1"), (0x4c, "delete")];
-        for (key, expected) in some.into_iter().chain([(0x53, "num_lock"), (0x62, "kp_0"), (0x64, "less"), (0x65, "compose")]) {
+        for (key, expected) in
+            some.into_iter().chain([(0x53, "num_lock"), (0x62, "kp_0"), (0x64, "less"), (0x65, "compose")])
+        {
             assert_eq!(name(key), expected);
         }
     }

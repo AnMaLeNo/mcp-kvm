@@ -354,11 +354,15 @@ struct Stop {
     places: Vec<(f64, f64)>,
 }
 
+/// The counts at a stop, and the place where the cursor is taken to be then.
+type Sighting = ((f64, f64), (f64, f64));
+
 /// The scale that agrees with the most stops. What else moves on the screen, such as a clock, does not follow it.
 fn fit(stops: &[Stop]) -> Option<Scale> {
     /// How far from where it should be the cursor may be seen: a system may accelerate the mouse.
     const CLOSE: f64 = 40.0;
-    let mut best: Option<(usize, f64, Vec<((f64, f64), (f64, f64))>)> = None;
+    // How far they are from their place in all, then the counts and the place of each.
+    let mut best: Option<(f64, Vec<Sighting>)> = None;
     for (i, a) in stops.iter().enumerate() {
         for b in &stops[i + 1..] {
             for (from, to) in a.places.iter().flat_map(|from| b.places.iter().map(move |to| (from, to))) {
@@ -373,20 +377,20 @@ fn fit(stops: &[Stop]) -> Option<Scale> {
                     let due = (origin.0 + x * stop.counts.0, origin.1 + y * stop.counts.1);
                     let distances = stop.places.iter().map(|place| ((place.0 - due.0).hypot(place.1 - due.1), *place));
                     let (distance, place) = distances.min_by(|a, b| a.0.total_cmp(&b.0))?;
-                    (distance <= CLOSE).then_some((distance, stop.counts, place))
+                    (distance <= CLOSE).then_some((distance, (stop.counts, place)))
                 });
-                let sightings: Vec<_> = sightings.collect();
-                let error: f64 = sightings.iter().map(|(distance, ..)| distance).sum();
-                if best.as_ref().is_none_or(|(count, least, _)| {
-                    sightings.len() > *count || (sightings.len() == *count && error < *least)
-                }) {
-                    let seen = sightings.iter().map(|(_, counts, place)| (*counts, *place)).collect();
-                    best = Some((sightings.len(), error, seen));
+                let (distances, seen): (Vec<f64>, Vec<Sighting>) = sightings.unzip();
+                let error: f64 = distances.iter().sum();
+                if best
+                    .as_ref()
+                    .is_none_or(|(least, most)| seen.len() > most.len() || (seen.len() == most.len() && error < *least))
+                {
+                    best = Some((error, seen));
                 }
             }
         }
     }
-    let (_, _, seen) = best?;
+    let (_, seen) = best?;
     // The median over every pair of sightings, so that an imprecise one does not bend the result.
     let pairs = || seen.iter().enumerate().flat_map(|(i, a)| seen[i + 1..].iter().map(move |b| (a, b)));
     let x = median(pairs().map(|(a, b)| (b.1.0 - a.1.0) / (b.0.0 - a.0.0)))?;

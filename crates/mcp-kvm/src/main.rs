@@ -330,7 +330,8 @@ mod tests {
             Command::Act(act) => act.split(),
             _ => panic!("{line}"),
         };
-        let (action, machine, file) = act("mcp-kvm click 640 -3 --button right --modifiers ctrl --machine pi --shot a.jpg");
+        let (action, machine, file) =
+            act("mcp-kvm click 640 -3 --button right --modifiers ctrl --machine pi --shot a.jpg");
         let Action::Click(click) = action else { panic!("{action:?}") };
         assert_eq!((click.x, click.y, click.modifiers.as_str(), click.screenshot), (640, -3, "ctrl", true));
         assert_eq!((machine.as_deref(), file), (Some("pi"), Some("a.jpg".into())));

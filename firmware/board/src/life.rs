@@ -110,7 +110,7 @@ impl Hardware for Life {
     }
 
     fn update_write(&mut self, offset: u32, data: &[u8]) -> Result<(), &'static str> {
-        if offset % SECTOR == 0 {
+        if offset.is_multiple_of(SECTOR) {
             self.spare.erase(offset, offset + SECTOR).map_err(|_| "cannot erase")?;
         }
         self.spare.write(offset, data).map_err(|_| "cannot write")
