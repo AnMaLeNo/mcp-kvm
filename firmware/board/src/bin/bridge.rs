@@ -9,13 +9,12 @@
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either3, select3};
 use embassy_rp::flash::Flash;
-use embassy_rp::usb::Driver;
 use embassy_time::{Duration, Timer, with_timeout};
 use embassy_usb::{Builder, UsbDevice};
 use kvm_board::life::Life;
 use kvm_board::port::{Event, Port, run_sender};
 use kvm_board::wire::Wire;
-use kvm_board::{Interrupts, UsbDriver, VERSION, now, usb_identity};
+use kvm_board::{UsbDriver, VERSION, now, usb_identity};
 use kvm_protocol::LINE_MAX;
 use kvm_protocol::board::{Bridge, Handling, Hardware, LineReader};
 use kvm_protocol::hid::PID_BRIDGE;
@@ -32,7 +31,7 @@ async fn main(spawner: Spawner) {
 
     static DESCRIPTORS: StaticCell<([u8; 128], [u8; 32], [u8; 64])> = StaticCell::new();
     let (configuration, bos, control) = DESCRIPTORS.init(([0; 128], [0; 32], [0; 64]));
-    let driver = Driver::new(p.USB, Interrupts);
+    let driver = UsbDriver::new(p.USB);
     let mut builder = Builder::new(driver, identity, configuration, bos, &mut [], control);
     let (mut port, sender) = Port::new(&mut builder);
     spawner.spawn(run_usb(builder.build()).expect("spawned once"));

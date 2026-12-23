@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-board"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-boot"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",

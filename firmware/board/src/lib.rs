@@ -4,6 +4,7 @@
 
 pub mod life;
 pub mod port;
+mod usb;
 pub mod wire;
 
 use embassy_rp::bind_interrupts;
@@ -14,11 +15,12 @@ use embassy_usb::UsbVersion;
 use kvm_protocol::hid::USB_VID;
 use static_cell::StaticCell;
 
+pub use usb::UsbDriver;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Flash memory of the board.
 pub const FLASH_SIZE: usize = 2 * 1024 * 1024;
 
-pub type UsbDriver = embassy_rp::usb::Driver<'static, USB>;
 pub type BoardFlash = Flash<'static, FLASH, Blocking, FLASH_SIZE>;
 
 bind_interrupts!(pub struct Interrupts {

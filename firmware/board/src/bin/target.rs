@@ -15,7 +15,6 @@ use embassy_executor::Spawner;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_rp::flash::Flash;
 use embassy_rp::pac;
-use embassy_rp::usb::Driver;
 use embassy_time::Timer;
 use embassy_usb::class::hid::{
     Config, HidBootProtocol, HidProtocolMode, HidSubclass, HidWriter, ReportId, RequestHandler, State,
@@ -24,7 +23,7 @@ use embassy_usb::control::OutResponse;
 use embassy_usb::{Builder, Handler, UsbDevice};
 use kvm_board::life::Life;
 use kvm_board::wire::Wire;
-use kvm_board::{Interrupts, UsbDriver, VERSION, now, usb_identity};
+use kvm_board::{UsbDriver, VERSION, now, usb_identity};
 use kvm_protocol::board::{Answer, LineReader, Target};
 use kvm_protocol::hid;
 use static_cell::StaticCell;
@@ -128,7 +127,7 @@ async fn main(spawner: Spawner) {
     let target: Shared = TARGET.init(RefCell::new(Target::new(VERSION)));
 
     let (configuration, bos, control) = DESCRIPTORS.init(([0; 256], [0; 32], [0; 64]));
-    let driver = Driver::new(p.USB, Interrupts);
+    let driver = UsbDriver::new(p.USB);
     let mut builder = Builder::new(driver, identity, configuration, bos, &mut [], control);
     builder.handler(FOLLOW.init(Follow(target)));
     // The endpoints are numbered in this order, from 1.
