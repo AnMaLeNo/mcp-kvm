@@ -275,6 +275,8 @@ enum Dialect {
 
 /// Attempts to get a framed command through.
 const ATTEMPTS: u32 = 4;
+/// The longest answer takes less than that to come.
+const QUIET: Duration = Duration::from_millis(20);
 /// What a board says of a line that it can make nothing of.
 const UNKNOWN: &str = "err unknown command";
 
@@ -483,12 +485,9 @@ impl Board {
                     // The late answer to an earlier command.
                     Ok(Line::Framed { .. }) => {}
                     // The line reached the board damaged, or its answer came back so.
-                    Ok(Line::Plain(answer)) => {
-                        (silences, refusals) = (0, if answer == UNKNOWN { refusals + 1 } else { 0 });
-                        break;
-                    }
-                    Err(_) => {
-                        (silences, refusals) = (0, 0);
+                    damaged => {
+                        (silences, refusals) = (0, if damaged == Ok(Line::Plain(UNKNOWN)) { refusals + 1 } else { 0 });
+                        self.let_go_by()?;
                         break;
                     }
                 }
@@ -500,6 +499,16 @@ impl Board {
             return Err(Error::Board("the board changed during the command: try again".into()));
         }
         Ok(None)
+    }
+
+    /// Waits for the end of what is still on the wire. A line sent across it would be damaged in turn, then its answer
+    /// by the next one, without end.
+    fn let_go_by(&mut self) -> Result<()> {
+        while self.channel.receive(QUIET)?.is_some() {}
+        if self.channel.ready()? {
+            self.dialect = None;
+        }
+        Ok(())
     }
 
     /// Nothing came back. The bridge board, if there is one, tells which half is silent.

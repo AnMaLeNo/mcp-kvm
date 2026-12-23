@@ -70,5 +70,6 @@ La mémoire flash est partagée entre un chargeur ([firmware/boot](../firmware/b
 
 ## Reprise sans toucher aux cartes
 
+- Une frappe réveille un ordinateur en veille, s'il l'a permis à la carte. La puce signale le réveil d'un ordinateur, mais pas quand c'est la carte qui l'a demandé : la carte s'en aperçoit aux trames numérotées que l'ordinateur envoie chaque milliseconde quand il est éveillé.
 - Une carte qui se fige est redémarrée par son chien de garde au bout de 3 s.
 - Ouvrir un port série de carte à 1200 bauds la redémarre dans le chargeur USB de la puce, sans passer par les commandes.
