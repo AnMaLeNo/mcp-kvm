@@ -18,7 +18,7 @@ Le fil n'a ni parité ni contrôle : un caractère abîmé y est possible, et `t
 - la somme est un CRC-16/CCITT-FALSE de tout ce qui précède `*`, `#` compris ;
 - la réponse est une trame du même numéro.
 
-Une carte ne refait pas une commande dont elle vient de traiter le numéro : elle redonne la même réponse. Une commande dont la réponse s'est perdue peut ainsi être renvoyée sans rien taper deux fois. Une ligne qui commence ou finit comme une trame sans en être une reçoit `err damaged`, sans numéro. Un `sync` renvoyé pendant qu'il attend encore reçoit `wait`.
+Une carte ne refait pas une commande dont elle vient de traiter le numéro : elle redonne la même réponse. Une commande dont la réponse s'est perdue peut ainsi être renvoyée sans rien taper deux fois. Ce qui précède une trame juste est ignoré : un parasite sur le fil au repos y laisse des caractères. Une ligne qui commence ou finit comme une trame sans en contenir une juste reçoit `err damaged`, sans numéro. Un `sync` renvoyé pendant qu'il attend encore reçoit `wait`.
 
 Une autre ligne est prise comme elle est : les cartes restent utilisables à la main, depuis un terminal série. Les cartes d'avant la version 1.0 ne connaissent que cette forme et répondent `err unknown command` à une trame. Comme une ligne abîmée peut recevoir la même réponse, le serveur ne conclut qu'après leur avoir demandé leur version sans trame.
 

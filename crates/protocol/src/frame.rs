@@ -45,18 +45,25 @@ fn hex4(digits: &str) -> Option<u16> {
 }
 
 pub fn parse(line: &[u8]) -> Result<Line<'_>, Damaged> {
-    let line = core::str::from_utf8(line).map_err(|_| Damaged)?;
-    let Some(rest) = line.strip_prefix('#') else {
-        // It may be a frame that has lost its beginning.
-        let ends_like_one = line.rsplit_once('*').is_some_and(|(_, sum)| hex4(sum).is_some());
-        return if ends_like_one { Err(Damaged) } else { Ok(Line::Plain(line)) };
-    };
-    let (body, sum) = line.rsplit_once('*').ok_or(Damaged)?;
-    if hex4(sum) != Some(checksum(body.as_bytes())) {
-        return Err(Damaged);
+    // Noise on a wire at rest leaves characters in front of the frame: it starts where its checksum is right.
+    let starts = line.iter().enumerate().filter(|(_, byte)| **byte == b'#').map(|(start, _)| start);
+    if let Some(framed) = starts.filter_map(|start| framed(&line[start..])).next() {
+        return Ok(framed);
     }
-    let (number, text) = rest[..body.len() - 1].split_once(' ').ok_or(Damaged)?;
-    Ok(Line::Framed { number: hex4(number).ok_or(Damaged)?, text })
+    let text = core::str::from_utf8(line).map_err(|_| Damaged)?;
+    // It may also be a frame that has lost its beginning.
+    let ends_like_one = text.rsplit_once('*').is_some_and(|(_, sum)| hex4(sum).is_some());
+    if text.starts_with('#') || ends_like_one { Err(Damaged) } else { Ok(Line::Plain(text)) }
+}
+
+/// Reads a frame, from its `#`.
+fn framed(line: &[u8]) -> Option<Line<'_>> {
+    let (body, sum) = core::str::from_utf8(line).ok()?.rsplit_once('*')?;
+    if hex4(sum)? != checksum(body.as_bytes()) {
+        return None;
+    }
+    let (number, text) = body[1..].split_once(' ')?;
+    Some(Line::Framed { number: hex4(number)?, text })
 }
 
 /// `text` as a frame, end of line excluded.
@@ -123,7 +130,18 @@ mod tests {
     }
 
     #[test]
+    fn what_noise_leaves_before_a_frame_does_not_matter() {
+        let line = frame(7, "echo #5").to_string();
+        for noise in [&b"\xff\xff"[..], b"#", b"#00", b"x*1234", b"#0006 k*0000"] {
+            let received = [noise, line.as_bytes()].concat();
+            assert_eq!(parse(&received), Ok(Line::Framed { number: 7, text: "echo #5" }), "{noise:?}");
+        }
+        assert_eq!(parse(&[b"\xff", &line.as_bytes()[..9]].concat()), Err(Damaged));
+    }
+
+    #[test]
     fn a_plain_line_is_left_alone() {
+        assert_eq!(parse(b"echo #5"), Ok(Line::Plain("echo #5")));
         assert_eq!(parse(b"info"), Ok(Line::Plain("info")));
         assert_eq!(parse(b""), Ok(Line::Plain("")));
         assert_eq!(parse(&[0xff, b'k']), Err(Damaged));
